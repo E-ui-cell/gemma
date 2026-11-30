@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Alias('p')][string]$Prompt,
     [Alias('e')][string]$ExplainCommand,
@@ -26,6 +26,7 @@ $script:GemmaPromptDirectory = Join-Path $PSScriptRoot 'prompts'
 . (Join-Path $PSScriptRoot 'agent\Conversation.ps1')
 . (Join-Path $PSScriptRoot 'ui\Output.ps1')
 . (Join-Path $PSScriptRoot 'agent\Tts.ps1')
+. (Join-Path $PSScriptRoot 'server\WebServer.ps1')
 
 $Contents = [System.Collections.ArrayList]::new()
 $script:NoSession = $false
@@ -35,9 +36,15 @@ $script:MiraInputHistory = [System.Collections.Generic.List[string]]::new()
 $script:MiraHistoryIndex = -1
 $script:MiraHistoryDraft = ''
 $script:MiraHistoryMax = $MIRA_MAX_HISTORY
-$script:GemCommands = @('.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.shot','.model','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.replay')
+$script:GemCommands = @('.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.shot','.model','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.usage','.replay','.webserver','.skills','.skill','.ask','.autopilot')
 
 . (Join-Path $PSScriptRoot 'ui\LineEditor.ps1')
 
 . (Join-Path $PSScriptRoot 'agent\ChatLoop.ps1')
-Start-GemmaChatLoop
+try {
+    Start-GemmaChatLoop
+} finally {
+    if ($null -ne $script:GemmaWebServerJob) {
+        Stop-GemmaWebServer
+    }
+}

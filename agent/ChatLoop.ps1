@@ -34,6 +34,11 @@ while ($true) {
         continue
     }
 
+    if ($trimmedInput -match '^(?i)\.webserver(?:\s+(.*))?$') {
+        Invoke-GemmaWebServerCommand -Argument ([string]$matches[1])
+        continue
+    }
+
     if ($trimmedInput -ieq '.skills') {
         $skillList = Get-GemmaSkill -Name 'list'
         Write-Host ("Available skills: " + (@($skillList.skills) -join ', ')) -ForegroundColor Cyan
@@ -139,16 +144,16 @@ while ($true) {
         continue
     }
 
-    # ==========================================================================
+    # ========================================================================
     # SESSION PERSISTENCE
-    # ==========================================================================
+    # ========================================================================
     if ($trimmedInput -eq ".exportsession" -or $trimmedInput.StartsWith(".exportsession ", [StringComparison]::OrdinalIgnoreCase)) {
         $sessionName = $trimmedInput.Substring(".exportsession".Length).Trim()
         if (-not $sessionName) { $sessionName = Get-Date -Format 'yyMMddHHmm' }
         $fileName = if ($sessionName.EndsWith(".json")) { $sessionName } else { "$sessionName.json" }
 
         $sessionData = @{
-            SessionName = "Mira" # <-- Change this to match your session name
+            SessionName = "Mira"
             Contents    = $Contents
         }
         $sessionData | ConvertTo-Json -Depth 10 | Set-Content -Path $fileName -Encoding UTF8
@@ -179,9 +184,9 @@ while ($true) {
         continue
     }
 
-    # ==========================================================================
+    # ========================================================================
     # LOCAL COMMAND EXECUTION (!)
-    # ==========================================================================
+    # ========================================================================
     if ($trimmedInput.StartsWith("!")) {
         $commandToRun = $trimmedInput.Substring(1).Trim()
         Write-Host "`n[Executing local command: $commandToRun]" -ForegroundColor DarkYellow
@@ -189,7 +194,7 @@ while ($true) {
             $cmdOutput = Invoke-Expression $commandToRun 2>&1 | Out-String
             Write-Host $cmdOutput -ForegroundColor Gray
             $modelCmdOutput = $cmdOutput
-            if ($modelCmdOutput.Length -gt $MIRA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$MIRA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to the model]" }
+            if ($modelCmdOutput.Length -gt $MIRA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$MIRA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to model]" }
             $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nOutput:`n$modelCmdOutput" } )
         } catch {
             $errOutput = $_.Exception.Message
@@ -197,9 +202,9 @@ while ($true) {
             $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nError:`n$errOutput" } )
         }
     }
-    # ==========================================================================
+    # ========================================================================
     # TEXT OR BINARY FILE PROCESSING (.text / .file)
-    # ==========================================================================
+    # ========================================================================
     elseif ($trimmedInput.StartsWith(".text") -or $trimmedInput.StartsWith(".file")) {
         $isBinary = $trimmedInput.StartsWith(".file")
         $remainder = $trimmedInput.Substring(5).Trim()
@@ -271,9 +276,9 @@ while ($true) {
             )
         }
     }
-    # ===========================================================================
+    # ========================================================================
     # FILE DIFF (.diff)
-    # ===========================================================================
+    # ========================================================================
     elseif ($trimmedInput -eq ".diff" -or $trimmedInput.StartsWith(".diff ")) {
         $remainder = $trimmedInput.Substring(5).Trim()
         $argMatches = [regex]::Matches($remainder, '(?:"([^"]+)"|''([^'']+)''|(\S+))')
@@ -321,9 +326,9 @@ while ($true) {
             continue
         }
     }
-    # ==========================================================================
+    # ========================================================================
     # SCREENSHOT FROM CLIPBOARD (.shot)
-    # ==========================================================================
+    # ========================================================================
     elseif ($trimmedInput -eq ".shot" -or $trimmedInput.StartsWith(".shot ")) {
         Add-Type -AssemblyName System.Windows.Forms
         $clipImage = [System.Windows.Forms.Clipboard]::GetImage()
@@ -345,9 +350,9 @@ while ($true) {
             @{ text = $promptText }
         )
     }
-    # ==========================================================================
+    # ========================================================================
     # STANDARD CHAT INPUT
-    # ==========================================================================
+    # ========================================================================
     else {
         $userParts = @( @{ text = $rawInput } )
     }
@@ -360,12 +365,11 @@ while ($true) {
     $userTurn = @{ role = "user"; parts = $userParts }
     [void]$Contents.Add($userTurn)
 
-    # ===========================================================================
+    # ========================================================================
     try {
         . (Join-Path $PSScriptRoot 'Turn.ps1')
     }
     finally {
-        # Keep this turn, including tool rounds, only until its response completes.
         if ($script:NoSession) { $Contents.Clear() }
     }
 
