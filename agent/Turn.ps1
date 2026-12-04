@@ -20,7 +20,7 @@
         # Native Search is conditional, not mandatory for ordinary conversation.
         # Only an explicit/current-information request invokes the Search phase.
         # Follow-up chat and simple requests go directly to the selected model.
-        if ($script:Provider -eq 'antigravity' -and -not $script:CommandMode -and
+        if ($script:Provider -eq 'antigravity' -and $script:GoogleSearchGrounding -and -not $script:CommandMode -and
             (Test-GemmaSearchIntent -Text $rawInput)) {
             Invoke-GemmaAntigravityGoogleSearchPreflight
         }

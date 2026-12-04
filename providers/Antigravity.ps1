@@ -671,3 +671,126 @@ function Invoke-GemmaWebSearch {
     if ($research.Length -gt $MIRA_MAX_SEARCH_OUTPUT_CHARS) { $research = $research.Substring(0,$MIRA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]" }
     return @{ query=$Query; research=$research; sources=@($sources); search_queries=@($metadata.webSearchQueries); search_model=$searchModel }
 }
+
+# ==============================================================================
+# LIGHTWEIGHT WEB SEARCH (OpenCode-style keyless Tavily + optional Tavily API key)
+# ==============================================================================
+
+function Invoke-GemmaTavilyWebSearch {
+    param(
+        [string]$Query,
+        [string]$Endpoint = 'https://api.tavily.com/search'
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Query)) { throw 'web_search requires a non-empty query.' }
+
+    # No Gemini/Antigravity/OpenAI key is needed. OpenCode uses Tavily's keyless
+    # mode; when TAVILY_API_KEY exists, use normal authenticated Tavily instead.
+    $apiKey = [string]$env:TAVILY_API_KEY
+    $hasApiKey = -not [string]::IsNullOrWhiteSpace($apiKey)
+    $headers = @{
+        'User-Agent' = 'opencode2/gemma'
+        'X-Client-Name' = 'opencode2'
+    }
+    if ($hasApiKey) {
+        $headers['Authorization'] = 'Bearer ' + $apiKey.Trim()
+    } else {
+        $headers['X-Tavily-Access-Mode'] = 'keyless'
+    }
+
+    $body = @{
+        query = $Query
+        search_depth = 'basic'
+        chunks_per_source = 3
+        max_results = 8
+    } | ConvertTo-Json -Depth 4
+
+    $oldProgress = $ProgressPreference
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        $response = Invoke-RestMethod -Uri $Endpoint -Method Post -Headers $headers `
+            -ContentType 'application/json' -Body $body -TimeoutSec 25 -ErrorAction Stop
+    } finally {
+        $ProgressPreference = $oldProgress
+    }
+
+    $results = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($item in @($response.results)) {
+        if ($null -eq $item) { continue }
+        $url = [string]$item.url
+        if ([string]::IsNullOrWhiteSpace($url)) { continue }
+        $title = if ([string]::IsNullOrWhiteSpace([string]$item.title)) { $url } else { [string]$item.title }
+        $content = [string]$item.content
+        $published = ''
+        if (-not [string]::IsNullOrWhiteSpace([string]$item.published_date)) { $published = [string]$item.published_date }
+        elseif (-not [string]::IsNullOrWhiteSpace([string]$item.published)) { $published = [string]$item.published }
+
+        $result = @{
+            url = $url
+            title = $title
+        }
+        if (-not [string]::IsNullOrWhiteSpace($content)) { $result.content = $content }
+        if (-not [string]::IsNullOrWhiteSpace($published)) { $result.published = $published }
+        [void]$results.Add($result)
+    }
+
+    $resultArray = @($results.ToArray())
+    $sections = @(
+        foreach ($r in $resultArray) {
+            $section = '## [' + $r.title + '](' + $r.url + ')'
+            if ($r.published) { $section += "`nPublished: $($r.published)" }
+            if ($r.content) { $section += "`n`n" + [string]$r.content }
+            $section
+        }
+    )
+    $content = if ($resultArray.Count -eq 0) { 'No search results found. Please try a different query.' } else { [string]::Join("`n`n", $sections) }
+    if ($content.Length -gt $MIRA_MAX_SEARCH_OUTPUT_CHARS) {
+        $content = $content.Substring(0, $MIRA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]"
+    }
+
+    return @{
+        query = $Query
+        provider = 'tavily'
+        keyless = (-not $hasApiKey)
+        results = $resultArray
+        content = $content
+    }
+}
+
+function Invoke-GemmaWebSearchWithProvider {
+    param(
+        [string]$Query,
+        [string]$Provider = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Query)) { throw 'web_search requires a non-empty query.' }
+    if (-not [bool]$script:AgenticWebSearchEnabled) {
+        throw 'web_search is disabled by MIRA_ENABLE_AGENTIC_WEB_SEARCH.'
+    }
+
+    $provider = ([string]$Provider).Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = [string]$script:WebSearchProvider }
+    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'auto' }
+    if ($provider -eq 'opencode') { $provider = 'tavily' }
+    if ($provider -eq 'keyless') { $provider = 'tavily' }
+
+    if ($provider -eq 'auto') {
+        $canUseGoogle = [bool]$script:GoogleSearchGrounding -and
+            [string]$script:Provider -eq 'gemini' -and
+            (Test-Path -LiteralPath (Get-AntigravityTokenPath))
+        $provider = if ($canUseGoogle) { 'google' } else { 'tavily' }
+    }
+
+    if ($provider -eq 'tavily') {
+        return Invoke-GemmaTavilyWebSearch -Query $Query
+    }
+
+    if ($provider -eq 'google') {
+        if (-not [bool]$script:GoogleSearchGrounding) { throw 'Google Search grounding is off. Use provider=tavily for keyless web search.' }
+        if ([string]$script:Provider -ne 'gemini') { throw 'Google web_search is available only to Gemini Developer API models; use provider=tavily.' }
+        if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) { throw 'Google web_search requires Antigravity OAuth. Run .auth login, or use provider=tavily.' }
+        return Invoke-GemmaWebSearch -Query $Query
+    }
+
+    throw "Unknown web search provider '$provider'. Use auto, tavily, or google."
+}

@@ -51,7 +51,8 @@ $MIRA_TTS_VOICE = 'Sulafat'
 # Runtime behavior
 $MIRA_DEFAULT_PERMISSION = 'autopilot'      # 'ask' or 'autopilot'; ASK prompt defaults to Yes
 $MIRA_DEFAULT_GROUNDING = $true              # Global master switch for all Google Search grounding
-$MIRA_ENABLE_AGENTIC_WEB_SEARCH = $true       # Allow Gemini API models to call web_search through Antigravity OAuth
+$MIRA_ENABLE_AGENTIC_WEB_SEARCH = $true       # Allow models to call web_search
+$MIRA_WEB_SEARCH_PROVIDER = 'auto'             # auto, tavily (keyless or TAVILY_API_KEY), google
 $MIRA_DEFAULT_VERBOSE = $false                # Show provider thought summaries only when enabled with .verbose
 $MIRA_DEFAULT_STREAMING_MODE = 'line'           # 'line', 'delta', or 'off'; line matches agy-open default
 
@@ -231,6 +232,7 @@ $GeminiSafetySettings = @(
     )
 $script:GoogleSearchGrounding = [bool]$MIRA_DEFAULT_GROUNDING
 $script:AgenticWebSearchEnabled = [bool]$MIRA_ENABLE_AGENTIC_WEB_SEARCH
+$script:WebSearchProvider = ([string]$MIRA_WEB_SEARCH_PROVIDER).Trim().ToLowerInvariant()
 $script:VerboseOutput = [bool]$MIRA_DEFAULT_VERBOSE
 $script:StreamingMode = ([string]$MIRA_DEFAULT_STREAMING_MODE).Trim().ToLowerInvariant()
 if ($script:StreamingMode -notin @('off','line','delta')) { $script:StreamingMode = 'line' }

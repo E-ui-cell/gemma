@@ -69,19 +69,17 @@ function Get-GemmaToolConfiguration {
         }
     )
 
-    # The custom web_search tool is available only to Gemini Developer API.
-    # Antigravity chat uses native Google Search in its selected-model preflight.
-    if ($script:Provider -eq 'gemini' -and
-        $script:GoogleSearchGrounding -and
-        $script:AgenticWebSearchEnabled -and
-        (Test-Path -LiteralPath (Get-AntigravityTokenPath))) {
+    # OpenCode-style web search. Keyless Tavily works without any LLM provider
+    # key; Google provider remains available separately when grounding is on.
+    if ($script:AgenticWebSearchEnabled) {
         $declarations += @{
             name = 'web_search'
-            description = 'Search the web using Google Search through Antigravity OAuth. Use for current information, recent events, verification, and source discovery. Return grounded findings with source URLs.'
+            description = 'Search the web for current information, recent events, verification, source discovery, and reading public stories/pages. Provider auto uses Google when available, otherwise keyless Tavily; provider=tavily uses Tavily keyless mode or TAVILY_API_KEY. Return source URLs and do not invent sources.'
             parameters = @{
                 type = 'object'
                 properties = @{
                     query = @{ type = 'string'; description = 'Focused search question or query. Include relevant names, dates, and context.' }
+                    provider = @{ type = 'string'; description = 'Optional provider: auto, tavily, or google. Default uses MIRA_WEB_SEARCH_PROVIDER.' }
                 }
                 required = @('query')
             }
@@ -132,19 +130,13 @@ function Invoke-GemmaToolCall {
             return Get-GemmaSkill -Name ([string]$Call.args.skill)
         }
         'web_search' {
-            if (-not $script:GoogleSearchGrounding) {
-                return @{ error = 'Google Search grounding is disabled by .grounding off. Do not search or claim current information was verified.' }
-            }
-            if ($script:Provider -ne 'gemini' -or -not $script:AgenticWebSearchEnabled) {
-                return @{ error = 'web_search is available only to Gemini Developer API models when MIRA_ENABLE_AGENTIC_WEB_SEARCH is enabled.' }
-            }
-            if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) {
-                return @{ error = 'Gemini API web_search requires Antigravity OAuth. Run .auth login.' }
+            if (-not $script:AgenticWebSearchEnabled) {
+                return @{ error = 'web_search is disabled by MIRA_ENABLE_AGENTIC_WEB_SEARCH. Do not claim current information was verified.' }
             }
             try {
-                return Invoke-GemmaWebSearch -Query ([string]$Call.args.query)
+                return Invoke-GemmaWebSearchWithProvider -Query ([string]$Call.args.query) -Provider ([string]$Call.args.provider)
             } catch {
-                return @{ error = 'Google Search failed. Do not claim that current information was verified. Error: ' + $_.Exception.Message }
+                return @{ error = 'Web search failed. Do not claim that current information was verified. Error: ' + $_.Exception.Message }
             }
         }
         default {
