@@ -164,7 +164,7 @@ function Show-GemmaHome {
         Write-Host ((' ' * $indent) + $line) -ForegroundColor $accent
     }
 
-    $tagline = 'terminal coding agent'
+    $tagline = 'terminal assistant'
     $tagIndent = [Math]::Max(0,[int](($width - $tagline.Length) / 2))
     Write-Host ''
     Write-Host ((' ' * $tagIndent) + $tagline) -ForegroundColor $muted
