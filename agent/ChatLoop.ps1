@@ -150,6 +150,13 @@ while ($true) {
         continue
     }
 
+    if ($trimmedInput -ieq '.agent' -or $trimmedInput.StartsWith('.agent ', [StringComparison]::OrdinalIgnoreCase)) {
+        $agentArgument = ''
+        if ($trimmedInput.Length -gt '.agent'.Length) { $agentArgument = $trimmedInput.Substring('.agent'.Length).Trim() }
+        Invoke-GemmaAgentCommand -Argument $agentArgument
+        continue
+    }
+
     if ($trimmedInput -eq ".sysprompt" -or $trimmedInput.StartsWith(".sysprompt ", [StringComparison]::OrdinalIgnoreCase)) {
         $systemPromptArgument = ""
         if ($trimmedInput.Length -gt ".sysprompt".Length) { $systemPromptArgument = $trimmedInput.Substring(".sysprompt".Length).Trim() }

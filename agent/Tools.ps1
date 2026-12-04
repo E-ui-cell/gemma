@@ -120,6 +120,9 @@ function Invoke-GemmaToolCall {
             return Get-GemmaBackgroundPowerShellOutput -JobId ([string]$Call.args.job_id) -WaitSeconds $waitSeconds
         }
         'stop_background_command' {
+            if ([string]$script:ActiveAgent -eq 'plan') {
+                return @{ error = 'Plan agent is read-only; cannot stop background commands.' }
+            }
             return Stop-GemmaBackgroundPowerShell -JobId ([string]$Call.args.job_id)
         }
         'quick_web' {

@@ -249,27 +249,39 @@ function Clear-GemmaPermissionMemory {
 function Resolve-GemmaCommandPermission {
     param([string]$Command)
 
-    if ($script:ExecutionPermission -eq 'autopilot') {
+    $isReadOnly = Test-GemmaCommandReadOnly -Command $Command
+    $isPlanAgent = [string]$script:ActiveAgent -eq 'plan'
+    if ($isPlanAgent -or [bool]$script:GemmaAgentReadOnly) {
+        if (-not $isReadOnly) {
+            return @{ allowed = $false; reason = 'plan-read-only' }
+        }
+    }
+
+    if ([string]$script:ExecutionPermission -eq 'autopilot' -and -not $isPlanAgent) {
         return @{ allowed = $true; reason = 'autopilot' }
     }
-    if (Test-GemmaCommandReadOnly -Command $Command) {
+    if ($isReadOnly -and -not $isPlanAgent) {
         return @{ allowed = $true; reason = 'read-only' }
     }
 
     $signature = Get-GemmaCommandSignature -Command $Command
-    if (-not [string]::IsNullOrWhiteSpace($signature) -and
+    if (-not $isPlanAgent -and -not [string]::IsNullOrWhiteSpace($signature) -and
         $script:ApprovedCommandPatterns.ContainsKey($signature)) {
         return @{ allowed = $true; reason = 'remembered' }
     }
 
-    Write-Host '  Permission: [Enter] run once   [a] always allow this command   [n] deny' -ForegroundColor Yellow
+    if ($isPlanAgent) {
+        Write-Host '  Permission: [Enter] allow read-only once   [n] deny' -ForegroundColor Yellow
+    } else {
+        Write-Host '  Permission: [Enter] run once   [a] always allow this command   [n] deny' -ForegroundColor Yellow
+    }
     $answer = Read-Host '  Execute'
     $value = if ($null -eq $answer) { '' } else { ([string]$answer).Trim().ToLowerInvariant() }
 
     if ($value -match '^(n|no)$') {
         return @{ allowed = $false; reason = 'declined' }
     }
-    if ($value -match '^(a|always)$') {
+    if ($value -match '^(a|always)$' -and -not $isPlanAgent) {
         if (-not [string]::IsNullOrWhiteSpace($signature)) {
             $script:ApprovedCommandPatterns[$signature] = Get-Date
             Write-Host ("  [Always allowed for this session: {0}]" -f $signature) -ForegroundColor DarkGreen
@@ -656,6 +668,10 @@ function Invoke-GemmaPermissionCommand {
         Write-Host 'Usage: .ask | .autopilot | .ask reset | .ask status' -ForegroundColor Yellow
         return
     }
+    if ($value -eq 'autopilot' -and [string]$script:ActiveAgent -eq 'plan') {
+        Write-Host '[Plan agent is read-only and always asks; leave plan mode with .agent default to use autopilot.]' -ForegroundColor Yellow
+        return
+    }
 
     $script:ExecutionPermission = $value
     if ($value -eq 'ask') {
@@ -674,10 +690,19 @@ function Invoke-GemmaPowerShellTool {
     if ([string]::IsNullOrWhiteSpace($Command)) { throw 'run_powershell requires a command.' }
 
     Write-GemmaCommandTrace -Command $Command -Kind $(if ($Background) { 'background' } else { 'run' })
+    if ($Background -and ([string]$script:ActiveAgent -eq 'plan' -or [bool]$script:GemmaAgentReadOnly)) {
+        Write-Host '    declined: plan agent is read-only; background commands are disabled.' -ForegroundColor DarkYellow
+        return @{ approved = $false; output = 'Plan agent is read-only; background commands are disabled.' }
+    }
     $decision = Resolve-GemmaCommandPermission -Command $Command
     if (-not $decision.allowed) {
         Write-Host '    declined' -ForegroundColor DarkYellow
-        return @{ approved = $false; output = 'User declined command execution.' }
+        $message = if ([string]$decision.reason -eq 'plan-read-only') {
+            'Plan agent is read-only; mutating commands are blocked.'
+        } else {
+            'User declined command execution.'
+        }
+        return @{ approved = $false; output = $message }
     }
     if ($decision.reason -notin @('approved once','remembered now')) {
         Write-Host ('    permission: ' + [string]$decision.reason) -ForegroundColor DarkGray

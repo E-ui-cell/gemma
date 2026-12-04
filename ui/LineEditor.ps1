@@ -326,7 +326,7 @@ function Read-GemLineConsole {
             if ($k.Key -eq [ConsoleKey]::Enter) { continue }
         }
 
-        # Shift+Tab cycles local command permission mode (ask <-> autopilot),
+        # Shift+Tab cycles agent profiles (default -> airi -> plan -> default),
         # matching OpenCode. When a completion menu is open, Shift+Tab still
         # moves backward through completions (handled above).
         if ($k.Key -eq [ConsoleKey]::Tab -and
@@ -342,7 +342,13 @@ function Read-GemLineConsole {
             $completionVisibleRows = 0
             $completionMenuHeight = 0
 
-            $newMode = if ([string]$script:ExecutionPermission -eq 'autopilot') { 'ask' } else { 'autopilot' }
+            $cycle = if ($script:GemmaAgentCycle -and $script:GemmaAgentCycle.Count -gt 0) { @($script:GemmaAgentCycle) } else { @('default','airi','plan') }
+            $currentAgent = if ([string]$script:ActiveAgent) { [string]$script:ActiveAgent } else { 'default' }
+            $currentIndex = -1
+            for ($i = 0; $i -lt $cycle.Count; $i++) {
+                if ([string]$cycle[$i] -ieq $currentAgent) { $currentIndex = $i; break }
+            }
+            $newAgent = if ($currentIndex -lt 0) { $cycle[0] } else { $cycle[($currentIndex + 1) % $cycle.Count] }
             $usable = [Math]::Max(1, [Console]::WindowWidth - 1)
             for ($i = 0; $i -lt $renderedRows; $i++) {
                 $targetRow = $row + $i
@@ -354,7 +360,7 @@ function Read-GemLineConsole {
             }
             try { [Console]::SetCursorPosition(0, $row) } catch {}
             [Console]::WriteLine()
-            Invoke-GemmaPermissionCommand -Mode $newMode
+            Invoke-GemmaAgentCommand -Argument $newAgent
             $row = [Console]::CursorTop
             $renderedRows = 1
             Redraw $b $b $c

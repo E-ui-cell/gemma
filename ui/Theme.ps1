@@ -69,7 +69,8 @@ function Get-GemmaStatusLine {
     $cwd = (Get-Location).Path
 
     $marker = ([string][char]0x2503) + ' '
-    $left = '  ' + $marker + $provider + '/' + $model
+    $agent = if ([string]$script:ActiveAgent) { [string]$script:ActiveAgent } else { 'default' }
+    $left = '  ' + $marker + $agent + ' ' + $provider + '/' + $model
     $right = $mode + '  ' + $cwd
 
     $budget = $width - $left.Length - $mode.Length - 4
@@ -108,6 +109,7 @@ function Show-GemmaHelp {
         @('/save',                   'Save code blocks from the last reply'),
         @('/exportsession [name]',   'Write the conversation to JSON'),
         @('/loadsession <name>',     'Load a conversation from JSON'),
+        @('/agent [name]',           'Switch agent profile (default/airi/plan)'),
         @('/sysprompt [name]',       'Show or switch the system prompt'),
         @('/effort [low|medium|high]','Show or set request effort'),
         @('/streaming [line|delta|off]','Show or set response streaming'),
@@ -121,7 +123,7 @@ function Show-GemmaHelp {
         @('/oneshot [on|off]',       'Toggle one-shot session mode'),
         @('!<command>',              'Run a local shell command'),
         @('Tab',                     'Complete commands and paths'),
-        @('Shift+Tab',               'Cycle permission mode (ask/autopilot)')
+        @('Shift+Tab',               'Cycle agent (default/airi/plan)')
     )
 
     Write-Host ''
@@ -169,6 +171,7 @@ function Show-GemmaHome {
     Write-Host ''
 
     $fields = @(
+        @{ Label = 'agent';      Value = [string]$script:ActiveAgent },
         @{ Label = 'provider';   Value = [string]$script:Provider },
         @{ Label = 'model';      Value = [string]$script:MODEL },
         @{ Label = 'permission'; Value = [string]$script:ExecutionPermission },

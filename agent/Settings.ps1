@@ -107,6 +107,99 @@ function Invoke-GemmaSystemPromptCommand {
     }
 }
 
+# ==============================================================================
+# AGENT PROFILES
+# An agent is simply: system prompt + permission default + tool policy.
+# It is not a separate runtime or subagent system.
+# ==============================================================================
+if ($null -eq $script:ActiveAgent) { $script:ActiveAgent = 'default' }
+if ($null -eq $script:GemmaAgentReadOnly) { $script:GemmaAgentReadOnly = $false }
+if ($null -eq $script:GemmaPermissionBeforePlan) { $script:GemmaPermissionBeforePlan = $null }
+if ($null -eq $script:GemmaAgentCycle) { $script:GemmaAgentCycle = @('default','airi','plan') }
+
+function Get-GemmaAgentNames {
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    [void]$names.Add('default')
+    if (Test-Path -LiteralPath $script:GemmaPromptDirectory -PathType Container) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $script:GemmaPromptDirectory -Filter '*.md' -File -ErrorAction SilentlyContinue)) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+            if ($name -notin $names.ToArray()) { [void]$names.Add($name) }
+        }
+    }
+    if ('plan' -notin $names.ToArray()) { [void]$names.Add('plan') }
+    return @($names.ToArray() | Sort-Object)
+}
+
+function Set-GemmaActiveAgent {
+    param([string]$Name)
+
+    $value = ([string]$Name).Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($value) -or $value -notmatch '^[a-z0-9_-]+$') {
+        Write-Host 'Invalid agent name. Use .agent list.' -ForegroundColor Yellow
+        return $false
+    }
+
+    $available = @(Get-GemmaAgentNames)
+    if ($value -notin $available) {
+        Write-Host ("Unknown agent '{0}'. Available: {1}" -f $value, ($available -join ', ')) -ForegroundColor Yellow
+        return $false
+    }
+
+    $previousAgent = [string]$script:ActiveAgent
+
+    if ($value -eq 'default') {
+        $promptText = $MIRA_DEFAULT_SYSTEM_PROMPT
+    } else {
+        $promptPath = Join-Path $script:GemmaPromptDirectory ($value + '.md')
+        if (-not (Test-Path -LiteralPath $promptPath -PathType Leaf)) {
+            Write-Host ("Unknown agent '{0}'. No prompt file at {1}." -f $value, $promptPath) -ForegroundColor Yellow
+            return $false
+        }
+        $promptText = Get-Content -LiteralPath $promptPath -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($promptText)) {
+            Write-Host ("Agent '{0}' has an empty prompt file; active agent unchanged." -f $value) -ForegroundColor Yellow
+            return $false
+        }
+    }
+
+    $SystemInstruction.parts[0].text = Get-GemmaSystemPromptText -BasePrompt $promptText.Trim()
+    $script:ActiveAgent = $value
+    $script:ActiveSystemPromptName = $value
+
+    if ($value -eq 'plan') {
+        if ($previousAgent -ne 'plan') { $script:GemmaPermissionBeforePlan = [string]$script:ExecutionPermission }
+        $script:GemmaAgentReadOnly = $true
+        $script:ExecutionPermission = 'ask'
+    } else {
+        $script:GemmaAgentReadOnly = $false
+        if ($previousAgent -eq 'plan') {
+            if (-not [string]::IsNullOrWhiteSpace([string]$script:GemmaPermissionBeforePlan)) {
+                $script:ExecutionPermission = [string]$script:GemmaPermissionBeforePlan
+            } else {
+                $script:ExecutionPermission = [string]$MIRA_DEFAULT_PERMISSION
+            }
+            $script:GemmaPermissionBeforePlan = $null
+        }
+    }
+
+    $permission = if ($value -eq 'plan') { 'read-only + ask' } else { [string]$script:ExecutionPermission }
+    Write-Host ("[Agent switched to {0} | prompt: {1} | permission: {2}]" -f $value, $script:ActiveSystemPromptName, $permission) -ForegroundColor Green
+    return $true
+}
+
+function Invoke-GemmaAgentCommand {
+    param([string]$Argument = '')
+
+    $value = $Argument.Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($value) -or $value -eq 'list') {
+        Write-Host ("[Agent: {0}]" -f [string]$script:ActiveAgent) -ForegroundColor Cyan
+        Write-Host ("Available agents: " + ((@(Get-GemmaAgentNames)) -join ', ')) -ForegroundColor DarkGray
+        Write-Host 'Usage: .agent <name> | .agent list' -ForegroundColor DarkGray
+        return
+    }
+    [void](Set-GemmaActiveAgent -Name $value)
+}
+
 
 function Add-GemmaUsageRecord {
     param(
