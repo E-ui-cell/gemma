@@ -72,6 +72,21 @@ function Get-GemmaModelCatalog {
         $statuses['openai'] = 'No OpenAI model configured'
     }
 
+    # OpenCode provider: no registration/login for keyless free models.
+    if (-not [bool]$script:OpenCodeDisableFreeModels) {
+        try {
+            $openCodeModels = @(Get-GemmaOpenCodeModels)
+            foreach ($item in $openCodeModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'opencode' -Item $item
+            }
+            if ($openCodeModels.Count -eq 0) { $statuses['opencode'] = 'No selectable models returned' }
+        } catch {
+            $statuses['opencode'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    } else {
+        $statuses['opencode'] = 'Free models disabled; OPENCODE_API_KEY not sufficient here'
+    }
+
     # Antigravity OAuth has its own catalogue and must not be conflated with
     # the Gemini Developer API catalogue.
     $antigravityTokenPath = Get-AntigravityTokenPath
@@ -135,6 +150,7 @@ function Read-GemmaModelSelection {
     if ($null -eq $ProviderStatuses) { $ProviderStatuses = @{} }
     $providerDefinitions = @(
         [pscustomobject]@{ Id = 'openai'; Label = 'OpenAI' },
+        [pscustomobject]@{ Id = 'opencode'; Label = 'OpenCode' },
         [pscustomobject]@{ Id = 'antigravity'; Label = 'Antigravity' },
         [pscustomobject]@{ Id = 'gemini'; Label = 'Google AI Studio API' }
     )
@@ -400,7 +416,7 @@ function Read-GemmaModelSelection {
 
 function Set-GemmaActiveModel {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','antigravity','gemini')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','opencode','antigravity','gemini')][string]$Provider,
         [Parameter(Mandatory = $true)][string]$Model
     )
 
@@ -422,6 +438,7 @@ function Set-GemmaActiveModel {
 
     $providerLabel = switch ($Provider) {
         'openai' { 'OpenAI' }
+        'opencode' { 'OpenCode' }
         'antigravity' { 'Antigravity' }
         'gemini' { 'Google AI Studio API' }
     }
@@ -446,14 +463,14 @@ function Invoke-GemmaModelPicker {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
-        if ($requested -match '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
+        if ($requested -match '^(openai|opencode|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
             Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
             return
         }
 
         $providerMatch = [regex]::Match(
             $requested,
-            '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
+            '^(openai|opencode|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
         )
         if ($providerMatch.Success) {
@@ -461,6 +478,7 @@ function Invoke-GemmaModelPicker {
             $requestedId = $providerMatch.Groups[2].Value.Trim()
             switch ($providerName) {
                 'openai' { $explicitProvider = 'openai' }
+                'opencode' { $explicitProvider = 'opencode' }
                 'antigravity' { $explicitProvider = 'antigravity' }
                 { $_ -in @('gemini','google-ai-studio','googleai','aistudio') } { $explicitProvider = 'gemini' }
             }

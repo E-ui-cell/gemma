@@ -971,7 +971,7 @@ function Read-GemLineConsole {
             }
             elseif ($b -match '^\.model\s+(\S*)$') {
                 $modelPrefix = $matches[1]
-                $modelOptions = @('openai:gpt-6-luna','gpt-6-luna','antigravity:','google-ai-studio:')
+                $modelOptions = @('openai:gpt-6-luna','gpt-6-luna','opencode:big-pickle','opencode:seaglass-alpha-free','opencode:','antigravity:','google-ai-studio:')
                 foreach ($item in @($modelOptions | Where-Object { $_.StartsWith($modelPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.model ' + $_) -ne $b })) {
                     $candidateBuffers += ('.model ' + $item); $candidateLabels += $item
                 }
