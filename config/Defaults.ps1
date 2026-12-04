@@ -49,7 +49,7 @@ $MIRA_TTS_MODEL = 'gemini-3.8-flash-tts'
 $MIRA_TTS_VOICE = 'Sulafat'
 
 # Runtime behavior
-$MIRA_DEFAULT_PERMISSION = 'ask'            # 'ask' or 'autopilot'; ASK prompt defaults to Yes
+$MIRA_DEFAULT_PERMISSION = 'autopilot'      # 'ask' or 'autopilot'; ASK prompt defaults to Yes
 $MIRA_DEFAULT_GROUNDING = $true              # Global master switch for all Google Search grounding
 $MIRA_ENABLE_AGENTIC_WEB_SEARCH = $true       # Allow Gemini API models to call web_search through Antigravity OAuth
 $MIRA_DEFAULT_VERBOSE = $false                # Show provider thought summaries only when enabled with .verbose
