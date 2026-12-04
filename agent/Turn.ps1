@@ -28,7 +28,14 @@
         while ($toolLoop) {
         $toolRounds++
         if ($toolRounds -gt $maxToolRounds) {
-            throw "Tool loop exceeded $maxToolRounds rounds; aborting this turn to prevent an infinite request cycle."
+            if ($null -ne $GeminiTools -or $null -ne $GeminiToolConfig) {
+                # Stop granting tools and ask for a final answer instead of dropping completed tool work.
+                Write-Host "[Tool limit reached ($maxToolRounds rounds); requesting a final answer without tools...]" -ForegroundColor Yellow
+                $GeminiTools = $null
+                $GeminiToolConfig = $null
+            } else {
+                throw "Tool loop exceeded $maxToolRounds rounds; aborting this turn to prevent an infinite request cycle."
+            }
         }
 
         $usingOpenAI = ($script:Provider -eq 'openai')
@@ -533,7 +540,7 @@
                                 $apiErrorMessage = ''
                                 if ($null -ne $responseObject) {
                                     try { $status = [int]$responseObject.StatusCode } catch {}
-                                    try { [void][int]::TryParse([string]$responseObject.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                                    try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$responseObject.Headers['Retry-After']) } catch {}
                                     try {
                                         $errorStream = $responseObject.GetResponseStream()
                                         if ($null -ne $errorStream) {
@@ -608,7 +615,7 @@
                                 # A capacity error is retried once, using Google's RetryInfo delay.
                                 if ($capacityExhausted -and $attempt -gt 0) { throw $lastFailure }
                                 $transient = ($thoughtOnlyResponse -and $attempt -eq 0) -or $capacityExhausted -or
-                                    ($status -in @(408,429,499,500,502,503,504)) -or
+                                    ($status -in @(408,409,429,499,500,502,503,504)) -or $status -eq 425 -or
                                     ($status -eq 0 -and $failureMessage -match '(?i)timeout|connection reset|connection aborted|connection closed|underlying connection was closed|unable to read data from the transport connection|unexpected end|unexpected eof|unexpected error occurred on a receive|broken pipe|name resolution|forcibly closed|stream reset|goaway')
                                 if (-not $transient) { throw $lastFailure }
                                 if ($attempt -ge 3) {
@@ -650,7 +657,7 @@
                                 if ($null -ne $response) {
                                     & $captureProviderResponse $response
                                     try { $status = [int]$response.StatusCode } catch {}
-                                    try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                                    try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$response.Headers['Retry-After']) } catch {}
                                     try {
                                         $stream = $response.GetResponseStream()
                                         if ($null -ne $stream) { $reader = New-Object System.IO.StreamReader($stream); $bodyText = $reader.ReadToEnd(); $reader.Dispose(); $stream.Dispose() }
@@ -875,7 +882,7 @@
                                     try {
                                         & $captureProviderResponse $response
                                     } catch {}
-                                    try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                                    try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$response.Headers['Retry-After']) } catch {}
                                     try {
                                         if ($null -ne $failure.Exception.Response) {
                                             $errorStream = $response.GetResponseStream()
@@ -964,7 +971,7 @@
                         if ($null -ne $response) {
                             & $captureProviderResponse $response
                             try { $status = [int]$response.StatusCode } catch {}
-                            try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                            try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$response.Headers['Retry-After']) } catch {}
                         }
                         $message = [string]$failure.Exception.Message
                         $transient = ($status -in @(408,429,500,502,503,504)) -or ($message -match '(?i)timeout|temporarily unavailable|connection reset|connection closed|name resolution')
@@ -1391,6 +1398,7 @@
                 }
                 [void]$Contents.Add($modelToolTurn)
 
+                $functionResponseObjects = New-Object 'System.Collections.Generic.List[object]'
                 foreach ($call in $functionCalls) {
                     $toolName = [string]$call.name
 
@@ -1417,15 +1425,21 @@
                         $functionResponse.id = [string]$call.id
                     }
 
-                    $toolTurn = @{
-                        role  = "user"
-                        parts = @(
-                            @{
-                                functionResponse = $functionResponse
-                            }
-                        )
+                    [void]$functionResponseObjects.Add($functionResponse)
+                }
+
+                if ($usingOpenAI) {
+                    # OpenAI-compatible histories keep one tool result message per call.
+                    foreach ($functionResponse in $functionResponseObjects) {
+                        [void]$Contents.Add(@{
+                            role  = "user"
+                            parts = @(@{ functionResponse = $functionResponse })
+                        })
                     }
-                    [void]$Contents.Add($toolTurn)
+                } else {
+                    # Gemini requires every response in a parallel function-call batch
+                    # together, in order, in one user Content object.
+                    [void]$Contents.Add((New-GemmaFunctionResponseTurn -FunctionResponses $functionResponseObjects.ToArray()))
                 }
 
                 # Send the same turn context back to Gemini for the final answer.
