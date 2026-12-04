@@ -120,7 +120,8 @@ function Show-GemmaHelp {
         @('/replay',                 'Replay the latest reply'),
         @('/oneshot [on|off]',       'Toggle one-shot session mode'),
         @('!<command>',              'Run a local shell command'),
-        @('Tab',                     'Complete commands and paths')
+        @('Tab',                     'Complete commands and paths'),
+        @('Shift+Tab',               'Cycle permission mode (ask/autopilot)')
     )
 
     Write-Host ''

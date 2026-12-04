@@ -326,6 +326,41 @@ function Read-GemLineConsole {
             if ($k.Key -eq [ConsoleKey]::Enter) { continue }
         }
 
+        # Shift+Tab cycles local command permission mode (ask <-> autopilot),
+        # matching OpenCode. When a completion menu is open, Shift+Tab still
+        # moves backward through completions (handled above).
+        if ($k.Key -eq [ConsoleKey]::Tab -and
+            (($k.Modifiers -band [ConsoleModifiers]::Shift) -ne 0) -and
+            $completionCandidates.Count -le 1 -and
+            $null -eq $historySearchTerm) {
+            Clear-GemCompletionMenu
+            $completionCandidates = @()
+            $completionLabels = @()
+            $completionIndex = -1
+            $completionOriginal = ''
+            $completionTop = -1
+            $completionVisibleRows = 0
+            $completionMenuHeight = 0
+
+            $newMode = if ([string]$script:ExecutionPermission -eq 'autopilot') { 'ask' } else { 'autopilot' }
+            $usable = [Math]::Max(1, [Console]::WindowWidth - 1)
+            for ($i = 0; $i -lt $renderedRows; $i++) {
+                $targetRow = $row + $i
+                if ($targetRow -ge [Console]::BufferHeight) { break }
+                try {
+                    [Console]::SetCursorPosition(0, $targetRow)
+                    [Console]::Write((' ' * $usable))
+                } catch {}
+            }
+            try { [Console]::SetCursorPosition(0, $row) } catch {}
+            [Console]::WriteLine()
+            Invoke-GemmaPermissionCommand -Mode $newMode
+            $row = [Console]::CursorTop
+            $renderedRows = 1
+            Redraw $b $b $c
+            continue
+        }
+
         $ctrl = (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0)
         $alt = (($k.Modifiers -band [ConsoleModifiers]::Alt) -ne 0)
         if (-not ($alt -and $k.Key -eq [ConsoleKey]::Y)) {
