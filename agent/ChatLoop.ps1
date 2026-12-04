@@ -206,20 +206,75 @@ while ($true) {
             Write-Host "[Session loading is disabled while .oneshot is ON.]" -ForegroundColor Yellow
             continue
         }
-        $sessionName = $trimmedInput.Substring(12).Trim()
+        $sessionName = $trimmedInput.Substring(12).Trim().Trim('"').Trim("'")
         if (-not $sessionName) {
             Write-Host "`n[Error: Specify a session file name]" -ForegroundColor Red
             continue
         }
-        $fileName = if ($sessionName.EndsWith(".json")) { $sessionName } else { "$sessionName.json" }
-        if (Test-Path $fileName) {
-            $jsonContent = Get-Content -Path $fileName -Raw -Encoding UTF8
-            $loadedData = $jsonContent | ConvertFrom-Json
-            $Contents.Clear()
-            foreach ($turn in $loadedData.Contents) { [void]$Contents.Add($turn) }
-            Write-Host "`n[Session loaded from $fileName]" -ForegroundColor Green
-        } else {
+        $fileName = if ($sessionName.EndsWith(".json", [StringComparison]::OrdinalIgnoreCase)) { $sessionName } else { "$sessionName.json" }
+        if ($fileName.StartsWith('~')) {
+            $fileName = Join-Path $HOME $fileName.Substring(1).TrimStart('\','/')
+        }
+
+        if (-not (Test-Path -LiteralPath $fileName -PathType Leaf)) {
             Write-Host "`n[Error: Session file not found -> $fileName]" -ForegroundColor Red
+            continue
+        }
+
+        try {
+            $jsonContent = Get-Content -LiteralPath $fileName -Raw -Encoding UTF8
+            $loadedData = $jsonContent | ConvertFrom-Json -ErrorAction Stop
+
+            $loadedContents = $null
+            if ($null -ne $loadedData.PSObject.Properties['Contents']) {
+                $loadedContents = @($loadedData.Contents | Where-Object { $null -ne $_ })
+            }
+            elseif ($null -ne $loadedData.PSObject.Properties['contents']) {
+                $loadedContents = @($loadedData.contents | Where-Object { $null -ne $_ })
+            }
+            elseif ($loadedData -is [System.Array]) {
+                $loadedContents = @($loadedData | Where-Object { $null -ne $_ })
+            }
+
+            if ($null -eq $loadedContents) {
+                Write-Host "`n[Error: Session file has no Contents array -> $fileName]" -ForegroundColor Red
+                continue
+            }
+
+            $restoredContents = @(
+                foreach ($turn in @($loadedContents)) {
+                    if ($null -eq $turn) { continue }
+
+                    $role = if (-not [string]::IsNullOrWhiteSpace([string]$turn.role)) { [string]$turn.role } else { 'user' }
+                    if ($role -ieq 'assistant') { $role = 'model' }
+                    $parts = @()
+                    if ($null -ne $turn.parts) { $parts = @($turn.parts) }
+                    elseif ($null -ne $turn.text) { $parts = @(@{ text = [string]$turn.text }) }
+
+                    # Normalize single strings and JSON scalars into Gemini text parts.
+                    $parts = @(
+                        foreach ($part in $parts) {
+                            if ($part -is [string]) { @{ text = [string]$part } }
+                            elseif ($null -ne $part) { $part }
+                        }
+                    )
+
+                    $restoredTurn = @{ role = $role; parts = @($parts) }
+                    if ($null -ne $turn.id) { $restoredTurn.id = [string]$turn.id }
+                    if ($null -ne $turn.openaiOutputItems) { $restoredTurn.openaiOutputItems = @($turn.openaiOutputItems) }
+                    $restoredTurn
+                }
+            )
+
+            $Contents.Clear()
+            foreach ($turn in $restoredContents) { [void]$Contents.Add($turn) }
+
+            Write-Host "`n[Session loaded from $fileName]" -ForegroundColor Green
+            # Render the imported conversation. The history was already restored
+            # for the model, but previously nothing was replayed in the chat UI.
+            Show-GemmaSessionTranscript -Contents $Contents.ToArray() -Source $fileName
+        } catch {
+            Write-Host "`n[Error: Could not import session -> $($_.Exception.Message)]" -ForegroundColor Red
         }
         continue
     }
