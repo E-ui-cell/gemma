@@ -1,3 +1,5 @@
+if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
+
 function Get-AntigravityClientCredentials {
     # Public installed-app credentials from the Antigravity-compatible client reference.
     # They are not user credentials; user refresh/access tokens are stored separately.
@@ -193,7 +195,57 @@ function Get-AntigravityProject {
 }
 
 function Get-AntigravityModels {
+    if ($null -ne $script:AntigravityModelsCache -and ((Get-Date) - $script:AntigravityModelsCacheAt).TotalSeconds -lt 300) {
+        return $script:AntigravityModelsCache
+    }
+
     $token = Get-AntigravityAccessToken
+    $project = Get-AntigravityProject
+    $catalog = Invoke-AntigravityPost -Method 'fetchAvailableModels' -Body @{ project = $project } -AccessToken $token
+    $script:AntigravityModelsCacheAt = Get-Date
+
+    # Google returns a per-account Search model list for the dedicated research
+    # backend used by Gemini API web_search. This list does not gate native Search
+    # on the user's selected Antigravity chat model.
+    $script:AntigravityCapabilityProbeAttempted = $true
+    $script:AntigravityWebSearchModelIds = $null
+    if ($catalog.PSObject.Properties['webSearchModelIds'] -and $null -ne $catalog.webSearchModelIds) {
+        $script:AntigravityWebSearchModelIds = @(
+            foreach ($searchModelId in @($catalog.webSearchModelIds)) {
+                $normalizedId = ([string]$searchModelId).Trim() -replace '^models/',''
+                if ($normalizedId) { $normalizedId }
+            }
+        )
+    }
+
+    $items = $null
+    foreach ($key in @('models','modelInfos','availableModels','availableModelInfos')) {
+        if ($catalog.PSObject.Properties[$key]) { $items = $catalog.$key; if ($null -ne $items) { break } }
+    }
+    if ($null -eq $items) { throw 'Antigravity model catalogue did not contain a recognized models collection.' }
+    $result = New-Object System.Collections.Generic.List[object]
+    if ($items -is [System.Array] -or $items -is [System.Collections.IList]) {
+        foreach ($item in $items) {
+            if ($item -is [string]) { $id = [string]$item; $display = $id }
+            else {
+                $id = ''; $display = ''
+                foreach ($field in @('catalogId','catalogID','modelId','modelID','id','slug','model','name')) { if ($item.PSObject.Properties[$field] -and $item.$field) { $id = [string]$item.$field; break } }
+                foreach ($field in @('displayName','display_name','label','title')) { if ($item.PSObject.Properties[$field] -and $item.$field) { $display = [string]$item.$field; break } }
+                if (-not $display) { $display = $id }
+            }
+            if ($id) { [void]$result.Add([pscustomobject]@{ name = ($id -replace '^models/',''); displayName = $display }) }
+        }
+    } else {
+        foreach ($property in $items.PSObject.Properties) {
+            $id = [string]$property.Name; $display = $id
+            if ($property.Value -and $property.Value.PSObject.Properties['displayName']) { $display = [string]$property.Value.displayName }
+            [void]$result.Add([pscustomobject]@{ name = ($id -replace '^models/',''); displayName = $display })
+        }
+    }
+    if ($result.Count -eq 0) { throw 'Antigravity returned no selectable models.' }
+    $result = @($result | Sort-Object name)
+    $script:AntigravityModelsCache = $result
+    return $result
     $project = Get-AntigravityProject
     $catalog = Invoke-AntigravityPost -Method 'fetchAvailableModels' -Body @{ project = $project } -AccessToken $token
 

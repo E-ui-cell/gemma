@@ -84,9 +84,14 @@ function Read-GemLineConsole {
     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
 
-    $b = ''; $c = 0; $promptText = '> '; $prompt = $promptText.Length
+    $b = ''; $c = 0; $promptText = Get-GemmaPromptText; $prompt = $promptText.Length
+    $defaultPromptText = $promptText
     $row = [Console]::CursorTop
+    [Console]::ForegroundColor = $script:GemmaTheme.AccentMuted
     [Console]::Write($promptText)
+    [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
+    Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,((Get-GemmaConsoleWidth) - $prompt - 1)))
+    [Console]::SetCursorPosition($prompt,$row)
 
     $renderedRows = 1
     if ($null -eq $script:GemKillRing) {
@@ -142,8 +147,10 @@ function Read-GemLineConsole {
             $physicalRow = $row + $rowOffsets[$i]
             if ($i -eq 0 -and $physicalRow -lt [Console]::BufferHeight) {
                 [Console]::SetCursorPosition(0,$physicalRow)
+                [Console]::ForegroundColor = $script:GemmaTheme.AccentMuted
                 [Console]::Write($promptText)
             }
+            [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
             while ($offset -lt $value.Length) {
                 $column = if ($offset -eq 0) { $startColumn } else { 0 }
                 $capacity = if ($offset -eq 0) { $firstCapacity } else { $usable }
@@ -155,6 +162,12 @@ function Read-GemLineConsole {
                 $offset += $count
                 if ($offset -lt $value.Length) { ++$physicalRow }
             }
+        }
+
+        # Empty input shows a dim opencode-style placeholder.
+        if ([string]::IsNullOrEmpty([string]$new)) {
+            Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,$usable - $prompt))
+            [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
         }
 
         $lineIndex = 0
@@ -322,13 +335,12 @@ function Read-GemLineConsole {
 
         if ($null -eq $historySearchTerm -and $k.Key -eq [ConsoleKey]::C -and
             (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0)) {
+            $old = $b
             $b = ''
             $c = 0
             $script:MiraHistoryIndex = -1
             $historySearchTerm = $null
-            [Console]::SetCursorPosition($prompt, $row)
-            [Console]::Write((' ' * ([Math]::Max(10, [Console]::WindowWidth - $prompt - 1))))
-            [Console]::SetCursorPosition($prompt, $row)
+            Redraw $old $b $c
             continue
         }
 
@@ -353,7 +365,7 @@ function Read-GemLineConsole {
                 $c = $b.Length
                 $script:MiraHistoryIndex = -1
                 $historySearchTerm = $null
-                $promptText = '> '
+                $promptText = $defaultPromptText
                 $prompt = $promptText.Length
                 Redraw $old $b $c
                 continue
@@ -361,7 +373,7 @@ function Read-GemLineConsole {
             if ($k.Key -eq [ConsoleKey]::Enter) {
                 $historySearchTerm = $null
                 $script:MiraHistoryIndex = -1
-                $promptText = '> '
+                $promptText = $defaultPromptText
                 $prompt = $promptText.Length
                 [Console]::Write([Environment]::NewLine)
                 [Console]::TreatControlCAsInput = $oldTreatControlCAsInput
@@ -844,6 +856,12 @@ function Read-GemLineConsole {
                 $found = @($script:GemCommands | Where-Object { $_.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) })
                 foreach ($item in $found) { $candidateBuffers += [string]$item; $candidateLabels += [string]$item }
             }
+            elseif ($b -match '^/[^\s]*$') {
+                $found = @($script:GemCommands |
+                    Where-Object { $_.StartsWith('.' + $b.Substring(1),[StringComparison]::OrdinalIgnoreCase) } |
+                    ForEach-Object { '/' + $_.Substring(1) })
+                foreach ($item in $found) { $candidateBuffers += [string]$item; $candidateLabels += [string]$item }
+            }
             elseif ($b -match '^!(.*)$') {
                 $commandText = $matches[1]
                 if ($commandText -notmatch '\s' -and ($commandText -match '[\\/]' -or $commandText.StartsWith('.') -or $commandText.StartsWith('~'))) {
@@ -1036,13 +1054,13 @@ function Read-GemLineFallback {
         $useConsoleReader = $false
     }
     if (-not $useConsoleReader) {
-        return Read-Host '> '
+        return Read-Host (Get-GemmaPromptText)
     }
     try {
         return Read-GemLineConsole
     } catch {
         try { [Console]::TreatControlCAsInput = $false } catch {}
         Write-Host "[Console input fallback] $($_.Exception.Message)" -ForegroundColor Yellow
-        return Read-Host '   >'
+        return Read-Host (Get-GemmaPromptText)
     }
 }

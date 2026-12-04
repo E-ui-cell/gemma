@@ -11,13 +11,37 @@ function Get-GemmaToolConfiguration {
         },
         @{
             name = 'run_powershell'
-            description = 'Execute a PowerShell command in the user''s local Windows session. This is the local execution bridge: use PowerShell for native cmdlets, or launch CMD (cmd.exe /c), Python, native Windows APIs, and installed third-party utilities when they are a better fit. Do not assume a utility is unavailable; inspect only when needed. Permission mode is controlled by .ask (confirmation, default Yes) and .autopilot (execute without confirmation). Continue using results to complete multi-step tasks.'
+            description = 'Execute a PowerShell command in the user''s local Windows session. This is the local execution bridge: use PowerShell for native cmdlets, or launch CMD (cmd.exe /c), Python, native Windows APIs, and installed third-party utilities when they are a better fit. Do not assume a utility is unavailable; inspect only when needed. Permission mode is controlled by .ask (read-only commands run automatically, other commands ask once and can be remembered) and .autopilot. Long commands show progress and can be cancelled; execution times out after MIRA_COMMAND_TIMEOUT_SECONDS. Set background=true for servers, watchers, or long-running jobs that should not block the turn, then use get_background_output and stop_background_command.'
             parameters = @{
                 type = 'object'
                 properties = @{
                     command = @{ type = 'string'; description = 'PowerShell command to execute; it may invoke CMD, Python, or another installed Windows utility.' }
+                    background = @{ type = 'boolean'; description = 'Start the command as a background job and return immediately with a job_id. Use for servers, watchers, or long jobs. Default false.' }
                 }
                 required = @('command')
+            }
+        },
+        @{
+            name = 'get_background_output'
+            description = 'Read new output from a background command started with run_powershell background=true. Use job_id=list to enumerate jobs. Returns status (running, completed, failed, stopped), new output, and any error.'
+            parameters = @{
+                type = 'object'
+                properties = @{
+                    job_id = @{ type = 'string'; description = 'Background job id returned by run_powershell, or list.' }
+                    wait_seconds = @{ type = 'integer'; description = 'Optional seconds to wait for progress before returning (0-15, default 2).' }
+                }
+                required = @('job_id')
+            }
+        },
+        @{
+            name = 'stop_background_command'
+            description = 'Stop a background command started with run_powershell background=true and return its remaining output.'
+            parameters = @{
+                type = 'object'
+                properties = @{
+                    job_id = @{ type = 'string'; description = 'Background job id returned by run_powershell.' }
+                }
+                required = @('job_id')
             }
         },
         @{
@@ -86,7 +110,17 @@ function Invoke-GemmaToolCall {
             }
         }
         'run_powershell' {
-            return Invoke-GemmaPowerShellTool -Command ([string]$Call.args.command)
+            return Invoke-GemmaPowerShellTool -Command ([string]$Call.args.command) -Background:([bool]$Call.args.background)
+        }
+        'get_background_output' {
+            $waitSeconds = 2
+            if ($null -ne $Call.args.wait_seconds -and -not [string]::IsNullOrWhiteSpace([string]$Call.args.wait_seconds)) {
+                $waitSeconds = [int]$Call.args.wait_seconds
+            }
+            return Get-GemmaBackgroundPowerShellOutput -JobId ([string]$Call.args.job_id) -WaitSeconds $waitSeconds
+        }
+        'stop_background_command' {
+            return Stop-GemmaBackgroundPowerShell -JobId ([string]$Call.args.job_id)
         }
         'quick_web' {
             return Invoke-GemmaQuickWeb -Action ([string]$Call.args.action) -Query ([string]$Call.args.query)

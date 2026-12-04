@@ -3,6 +3,12 @@ function Start-GemmaChatLoop {
 # ==============================================================================
 while ($true) {
     if ($script:OneShotCompleted) { break }
+    # OpenCode-style footer above each prompt. The home screen already shows
+    # the same information, so skip the first duplicate after a splash.
+    if (-not $script:OneShot) {
+        if ($script:GemmaSkipNextStatus) { $script:GemmaSkipNextStatus = $false }
+        else { Write-GemmaStatusLine }
+    }
     # Single owner of the interactive input buffer.
     if ($script:OneShot) { $firstLine = $Prompt; $Prompt = $null } else { $firstLine = Read-GemLineFallback }
     if ([string]::IsNullOrWhiteSpace($firstLine)) { continue }
@@ -22,15 +28,52 @@ while ($true) {
     $script:MiraHistoryDraft = ''
     $userParts = @()
 
+    # OpenCode-style slash commands map onto GEMMA's native dot commands.
+    # Both forms remain valid; unknown slash commands get a short hint instead
+    # of being sent to the model as prompt text.
+    if ($trimmedInput.StartsWith('/')) {
+        $slashMatch = [regex]::Match($trimmedInput,'^/([A-Za-z][A-Za-z0-9_-]*)(.*)$')
+        if ($slashMatch.Success) {
+            $slashName = $slashMatch.Groups[1].Value.ToLowerInvariant()
+            $slashRest = $slashMatch.Groups[2].Value
+            $slashAliases = @{
+                'help'        = '.help'
+                'exit'        = '.q'
+                'quit'        = '.q'
+                'new'         = '.clear'
+                'models'      = '.model'
+                'permissions' = '.ask'
+                'mode'        = '.ask'
+            }
+            if ($slashAliases.ContainsKey($slashName)) {
+                $trimmedInput = [string]$slashAliases[$slashName] + $slashRest
+                $rawInput = $trimmedInput
+            } elseif (('.' + $slashName) -in $script:GemCommands) {
+                $trimmedInput = '.' + $slashName + $slashRest
+                $rawInput = $trimmedInput
+            } else {
+                Write-Host ("Unknown command: /{0}. Type /help to see available commands." -f $slashName) -ForegroundColor Yellow
+                continue
+            }
+        } else {
+            Write-Host 'Unknown command. Type /help to see available commands.' -ForegroundColor Yellow
+            continue
+        }
+    }
+
     # ==========================================================================
     # SYSTEM COMMANDS
     # ==========================================================================
     if ($trimmedInput -eq ".q" -or $trimmedInput -eq "quit") { break }
 
+    if ($trimmedInput -ieq ".help" -or $trimmedInput.StartsWith(".help ", [StringComparison]::OrdinalIgnoreCase)) {
+        Show-GemmaHelp
+        continue
+    }
+
     if ($trimmedInput -eq "clear" -or $trimmedInput -eq ".clear") {
         $Contents.Clear()
-        Clear-Host
-        Write-Host "History reset.`n" -ForegroundColor Yellow
+        Show-GemmaHome
         continue
     }
 
@@ -96,8 +139,10 @@ while ($true) {
         continue
     }
 
-    if ($trimmedInput -ieq '.ask') {
-        Invoke-GemmaPermissionCommand -Mode ask
+    if ($trimmedInput -ieq '.ask' -or $trimmedInput.StartsWith('.ask ', [StringComparison]::OrdinalIgnoreCase)) {
+        $askArgument = ''
+        if ($trimmedInput.Length -gt '.ask'.Length) { $askArgument = $trimmedInput.Substring('.ask'.Length).Trim() }
+        Invoke-GemmaPermissionCommand -Mode $(if ($askArgument) { $askArgument } else { 'ask' })
         continue
     }
     if ($trimmedInput -ieq '.autopilot') {

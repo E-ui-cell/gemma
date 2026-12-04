@@ -1011,9 +1011,9 @@
                 if ($frameWidth -le 10) { $frameWidth = 80 }
                 $headerWidth = [Math]::Max(1,$frameWidth - 1)
                 $headerElapsed = ([Math]::Round($turnStopwatch.Elapsed.TotalSeconds,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)
-                $headerLeft = ([string][char]0x250C) + ([string][char]0x2500 * 2) + ' ' + $headerElapsed + 's'
+                $headerLeft = ([string][char]0x25CF) + ' gemma  ' + $headerElapsed + 's'
                 $headerModel = [string]$script:MODEL
-                $headerRight = 'STREAMING'
+                $headerRight = 'streaming'
                 $headerFixed = $headerLeft.Length + $headerRight.Length + 2
                 $headerMaxModel = [Math]::Max(1,$headerWidth - $headerFixed - 2)
                 if ($headerModel.Length -gt $headerMaxModel) {
@@ -1031,7 +1031,7 @@
                 } catch {
                     $streamDisplayState.HeaderTop = -1
                 }
-                Write-Host $headerLine -ForegroundColor DarkGray
+                Write-Host $headerLine -ForegroundColor $script:GemmaTheme.Muted
                 $streamDisplayState.HeaderDrawn = $true
             }
             $writeStreamChunk = {
@@ -1048,7 +1048,7 @@
                         [Console]::Out.Write($Chunk)
                         [Console]::Out.Flush()
                     } else {
-                        Write-Host $Chunk -NoNewline -ForegroundColor Cyan
+                        Write-Host $Chunk -NoNewline -ForegroundColor $script:GemmaTheme.Assistant
                     }
                     $streamDisplayState.LastChar = $Chunk[$Chunk.Length - 1]
                     return
@@ -1066,7 +1066,7 @@
                         [Console]::Out.Write($completeLine)
                         [Console]::Out.Flush()
                     } else {
-                        Write-Host $completeLine.TrimEnd([char]13,[char]10) -ForegroundColor Cyan
+                        Write-Host $completeLine.TrimEnd([char]13,[char]10) -ForegroundColor $script:GemmaTheme.Assistant
                     }
                     $streamDisplayState.LastChar = [char]10
                 }
@@ -1120,7 +1120,7 @@
                     [Console]::Out.WriteLine()
                     [Console]::Out.Flush()
                 } else {
-                    Write-Host $remainingLine -ForegroundColor Cyan
+                    Write-Host $remainingLine -ForegroundColor $script:GemmaTheme.Assistant
                 }
                 $streamDisplayState.LastChar = [char]10
             }
@@ -1478,13 +1478,12 @@
 
             if ($turnStopwatch.IsRunning) { $turnStopwatch.Stop() }
             $elapsedSeconds = ([Math]::Round($turnStopwatch.Elapsed.TotalSeconds,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)
-            $frameCorner = [string][char]0x250C
-            $frameHorizontal = [string][char]0x2500
-            $leftStatus = $frameCorner + ($frameHorizontal * 2) + ' ' + $elapsedSeconds + 's'
+            $frameBullet = [string][char]0x25CF
+            $leftStatus = $frameBullet + ' gemma'
             $modelStatus = [string]$script:MODEL
             $upArrow = [string][char]0x2191
             $downArrow = [string][char]0x2193
-            $rightStatus = ('{0} {1}  {2} {3}' -f $upArrow,[string]$turnPromptTokens,$downArrow,[string]$turnCompletionTokens)
+            $rightStatus = ('{0}s  {1} {2}  {3} {4}' -f $elapsedSeconds,$upArrow,[string]$turnPromptTokens,$downArrow,[string]$turnCompletionTokens)
             $statusWidth = [Math]::Max(1,$width - 1)
             $fixedWidth = $leftStatus.Length + $rightStatus.Length + 2
             $maxModelWidth = [Math]::Max(1,$statusWidth - $fixedWidth - 2)
@@ -1496,16 +1495,14 @@
             if ($statusGap -lt 1) { $statusGap = 1 }
             $topBoxLine = $leftStatus + (' ' * $statusGap) + $modelStatus + '  ' + $rightStatus
             if ($topBoxLine.Length -gt $statusWidth) { $topBoxLine = $topBoxLine.Substring(0,$statusWidth) }
-            $bottomRule = $frameHorizontal * 36
-            $bottomIndent = [Math]::Max(0,[int](($width - $bottomRule.Length) / 2))
-            $bottomBoxLine = (' ' * $bottomIndent) + $bottomRule
+            $bottomBoxLine = ''
 
             if ($streamedFinalResponse) {
                 # The provisional header was drawn before the first response
                 # chunk. Replace it with final elapsed/token stats when it is
                 # still visible, then close the frame below the streamed body.
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
-                    Write-Host $webCitationText -ForegroundColor DarkCyan
+                    Write-Host $webCitationText -ForegroundColor $script:GemmaTheme.AccentMuted
                 }
                 if ($streamDisplayState.ShowFrame) {
                     if ($streamDisplayState.HeaderDrawn -and $streamDisplayState.HeaderTop -ge 0) {
@@ -1517,7 +1514,7 @@
                             if ($headerVisible) {
                                 try {
                                     [Console]::SetCursorPosition([int]$streamDisplayState.HeaderLeft,[int]$streamDisplayState.HeaderTop)
-                                    Write-Host $topBoxLine.PadRight($statusWidth) -NoNewline -ForegroundColor DarkGray
+                                    Write-Host $topBoxLine.PadRight($statusWidth) -NoNewline -ForegroundColor $script:GemmaTheme.Muted
                                 } finally {
                                     try { [Console]::SetCursorPosition($restoreLeft,$restoreTop) } catch {}
                                 }
@@ -1527,21 +1524,21 @@
                             # positioning is unsupported by the active host.
                         }
                     }
-                    Write-Host $bottomBoxLine -ForegroundColor DarkGray
+                    Write-Host $bottomBoxLine -ForegroundColor $script:GemmaTheme.Muted
                 }
             } elseif ($script:CommandMode) { [Console]::Out.WriteLine($reply) }
             elseif ($script:OneShot) {
-                Write-Host $reply -ForegroundColor Cyan
+                Write-Host $reply -ForegroundColor $script:GemmaTheme.Assistant
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
-                    Write-Host $webCitationText -ForegroundColor DarkCyan
+                    Write-Host $webCitationText -ForegroundColor $script:GemmaTheme.AccentMuted
                 }
             } else {
-                Write-Host $topBoxLine -ForegroundColor DarkGray
-                Write-Host $reply -ForegroundColor Cyan
+                Write-Host $topBoxLine -ForegroundColor $script:GemmaTheme.Muted
+                Write-Host $reply -ForegroundColor $script:GemmaTheme.Assistant
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
-                    Write-Host $webCitationText -ForegroundColor DarkCyan
+                    Write-Host $webCitationText -ForegroundColor $script:GemmaTheme.AccentMuted
                 }
-                Write-Host $bottomBoxLine -ForegroundColor DarkGray
+                Write-Host $bottomBoxLine -ForegroundColor $script:GemmaTheme.Muted
             }
             $modelTurn = @{ role = "model"; parts = @( @{ text = $reply } ) }
             if ($usingOpenAIResponses -and $null -ne $response.openaiOutputItems) {

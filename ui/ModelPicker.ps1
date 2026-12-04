@@ -1,5 +1,9 @@
 # Unified model picker. Provider identity is carried by each catalogue entry.
 
+if ($null -eq $script:GemmaModelCatalogCache) { $script:GemmaModelCatalogCache = $null }
+if ($null -eq $script:GemmaModelCatalogCacheAt) { $script:GemmaModelCatalogCacheAt = [DateTime]::MinValue }
+if ($null -eq $script:GemmaModelCatalogCacheSeconds) { $script:GemmaModelCatalogCacheSeconds = 300 }
+
 function Add-GemmaModelCatalogEntry {
     param(
         [System.Collections.Generic.List[object]]$List,
@@ -38,6 +42,18 @@ function Add-GemmaModelCatalogEntry {
 }
 
 function Get-GemmaModelCatalog {
+    param([switch]$Refresh)
+
+    if (-not $Refresh -and $null -ne $script:GemmaModelCatalogCache -and
+        ((Get-Date) - $script:GemmaModelCatalogCacheAt).TotalSeconds -lt $script:GemmaModelCatalogCacheSeconds) {
+        return $script:GemmaModelCatalogCache
+    }
+
+    if ($Refresh) {
+        $script:AntigravityModelsCache = $null
+        $script:GeminiModelsCache = $null
+    }
+
     $models = New-Object 'System.Collections.Generic.List[object]'
     $seen = @{}
     $statuses = @{}
@@ -98,10 +114,13 @@ function Get-GemmaModelCatalog {
         $statuses['gemini'] = 'No Gemini API key configured'
     }
 
-    return [pscustomobject]@{
+    $catalog = [pscustomobject]@{
         Models = @($models.ToArray())
         ProviderStatuses = $statuses
     }
+    $script:GemmaModelCatalogCache = $catalog
+    $script:GemmaModelCatalogCacheAt = Get-Date
+    return $catalog
 }
 
 function Read-GemmaModelSelection {
@@ -418,6 +437,13 @@ function Invoke-GemmaModelPicker {
     $requested = ([string]$RequestedModel).Trim()
     $explicitProvider = $null
     $requestedId = $requested
+    $refreshCatalog = $false
+
+    if ($requested -ieq 'refresh') {
+        $refreshCatalog = $true
+        $requested = ''
+        $requestedId = ''
+    }
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
         if ($requested -match '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
@@ -446,8 +472,18 @@ function Invoke-GemmaModelPicker {
             [void](Set-GemmaActiveModel -Provider 'openai' -Model ([string]$MIRA_OPENAI_DEFAULT_MODEL))
             return
         }
+        if ($explicitProvider -eq 'openai') {
+            Write-Host ('[OpenAI is pinned to ' + [string]$MIRA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
+            return
+        }
+        if ($null -ne $explicitProvider) {
+            # An explicit provider:model is authoritative. Setting it directly
+            # keeps switching instantaneous instead of fetching every catalogue.
+            [void](Set-GemmaActiveModel -Provider $explicitProvider -Model $requestedId)
+            return
+        }
     } else {
-        $catalog = Get-GemmaModelCatalog
+        $catalog = Get-GemmaModelCatalog -Refresh:$refreshCatalog
         $modelItems = @($catalog.Models)
         $selectedIndex = Read-GemmaModelSelection -Models $modelItems -CurrentModel ([string]$script:MODEL) -CurrentProvider ([string]$script:Provider) -ProviderStatuses $catalog.ProviderStatuses
         if ($selectedIndex -lt 0 -or $selectedIndex -ge $modelItems.Count) { return }
