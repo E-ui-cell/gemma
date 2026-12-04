@@ -38,8 +38,8 @@
             }
         }
 
-        $usingOpenAI = ($script:Provider -eq 'openai' -or $script:Provider -eq 'opencode')
-        $usingOpenAIResponses = ($script:Provider -eq 'openai' -and [string]$script:MODEL -ieq 'gpt-6-luna')
+        $usingOpenAI = ($script:Provider -eq 'openai')
+        $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingOpenAI) {
@@ -78,15 +78,6 @@
             if ($streamGoogle) { $url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse" }
             else { $url = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent" }
             $requestHeaders = Get-AntigravityHeaders -AccessToken $accessToken
-        } elseif ($script:Provider -eq 'opencode') {
-            $requestApiKeys = @(Get-GemmaOpenCodeApiKeys)
-            if ($requestApiKeys.Count -eq 0) { throw 'OpenCode API key is empty and keyless public mode is unavailable.' }
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
-            $openCodeBase = ([string]$script:OpenCodeApiBase).TrimEnd('/')
-            if ([string]::IsNullOrWhiteSpace($openCodeBase)) { $openCodeBase = 'https://opencode.ai/inference/openai/v1' }
-            $url = $openCodeBase + '/chat/completions'
-            $requestHeaders = @{ Authorization = 'Bearer ' + $requestApiKeys[0] }
-            $requestProviderName = 'opencode'
         } elseif ($usingOpenAI) {
             $requestApiKeys = @(Get-GemmaOpenAIApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'OpenAI API key is not configured in the OpenAI candidate list in Defaults.ps1.' }
@@ -1219,7 +1210,7 @@
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($script:Provider -eq 'opencode') { 'OpenCode' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1237,7 +1228,7 @@
                             throw "$workerLabel streaming failure (HTTP $([int]$requestStats.HttpStatus)): $([string]$requestStats.ErrorMessage)"
                         }
                         if (-not [string]::IsNullOrWhiteSpace($workerError)) {
-                            $workerLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($script:Provider -eq 'opencode') { 'OpenCode' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini' }
+                            $workerLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini' }
                             throw "$workerLabel API Failure: $workerError"
                         }
                     }

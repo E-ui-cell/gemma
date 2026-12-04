@@ -203,7 +203,7 @@ function Invoke-GemmaAgentCommand {
 
 function Add-GemmaUsageRecord {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('openai','opencode','gemini','antigravity')][string]$Provider,
+        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity')][string]$Provider,
         [Parameter(Mandatory=$true)][string]$Model,
         [bool]$Succeeded = $true,
         [int]$InputTokens = 0,
@@ -335,7 +335,6 @@ function Invoke-GemmaUsageCommand {
     $activeModel = [string]$script:MODEL
     $providerLabel = switch ($activeProvider) {
         'openai' { 'OpenAI' }
-        'opencode' { 'OpenCode' }
         'gemini' { 'Google AI Studio API' }
         'antigravity' { 'Antigravity' }
         default { if ($activeProvider) { $activeProvider } else { 'Unknown provider' } }

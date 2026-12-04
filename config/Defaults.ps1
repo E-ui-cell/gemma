@@ -59,9 +59,6 @@ $MIRA_DEFAULT_STREAMING_MODE = 'line'           # 'line', 'delta', or 'off'; lin
 # OpenAI settings. Luna uses Responses API; other OpenAI models use Chat Completions.
 # Token limit maps to max_output_tokens (Responses) or max_completion_tokens (Chat Completions).
 $MIRA_OPENAI_DEFAULT_MODEL = 'gpt-6-luna'
-$MIRA_OPENCODE_API_BASE = 'https://opencode.ai/inference/openai/v1'
-$MIRA_OPENCODE_API_KEY = $null                  # optional; falls back to OPENCODE_API_KEY, then Bearer public
-$MIRA_OPENCODE_DISABLE_FREE_MODELS = $false
 $MIRA_OPENAI_MAX_COMPLETION_TOKENS = $null
 $MIRA_OPENAI_TEMPERATURE = $null                 # Chat Completions only
 $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to each endpoint's format
@@ -108,16 +105,6 @@ $script:OpenAIApiKeys = @(
 ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
     ForEach-Object { ([string]$_).Trim() }
 $script:MiraOpenAIApiKeyIndex = 0
-
-# OpenCode provider. No registration/login is needed for keyless free models.
-$script:OpenCodeApiBase = ([string]$MIRA_OPENCODE_API_BASE).TrimEnd('/')
-$script:OpenCodeApiKeys = @(
-    $MIRA_OPENCODE_API_KEY
-    $env:OPENCODE_API_KEY
-) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-    ForEach-Object { ([string]$_).Trim() }
-$script:OpenCodeDisableFreeModels = [bool]$MIRA_OPENCODE_DISABLE_FREE_MODELS -or
-    ([string]$env:OPENCODE_DISABLE_FREE_MODELS).ToLowerInvariant() -in @('1','true','yes','on')
 
 # Move to the next configured OpenAI key for these key/account-specific failures.
 # Organization TPM/usage limits are shared across that organization's keys.

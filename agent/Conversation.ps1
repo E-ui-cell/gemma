@@ -1,6 +1,6 @@
 function Get-GemmaEffortResolution {
     param(
-        [ValidateSet('openai','opencode','gemini','antigravity')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
 
@@ -55,7 +55,7 @@ function Get-GemmaEffortResolution {
 
 function Get-GemmaEffectiveEffort {
     param(
-        [ValidateSet('openai','opencode','gemini','antigravity')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     return (Get-GemmaEffortResolution -Provider $Provider -Model $Model).Effort
@@ -63,7 +63,7 @@ function Get-GemmaEffectiveEffort {
 
 function Get-GemmaRequestEffort {
     param(
-        [ValidateSet('openai','opencode','gemini','antigravity')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     # Keep the reported value identical to the value serialized into the request.
@@ -73,7 +73,7 @@ function Get-GemmaRequestEffort {
 
 function Get-GemmaEffortStatusText {
     param(
-        [ValidateSet('openai','opencode','gemini','antigravity')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     $resolution = Get-GemmaEffortResolution -Provider $Provider -Model $Model

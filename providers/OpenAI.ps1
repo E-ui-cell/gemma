@@ -6,31 +6,6 @@ function Get-GemmaOpenAIApiKeys {
     return @($script:OpenAIApiKeys)
 }
 
-function Get-GemmaOpenCodeApiKeys {
-    # OpenCode's public no-registration provider uses Bearer public.
-    $configured = @($script:OpenCodeApiKeys | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { ([string]$_).Trim() })
-    if ($configured.Count -gt 0) { return @($configured[0]) }
-    return @('public')
-}
-
-function Get-GemmaOpenCodeModels {
-    $baseUrl = ([string]$script:OpenCodeApiBase).TrimEnd('/')
-    if ([string]::IsNullOrWhiteSpace($baseUrl)) { $baseUrl = 'https://opencode.ai/inference/openai/v1' }
-    $key = @(Get-GemmaOpenCodeApiKeys)[0]
-    $response = Invoke-RestMethod -Uri ($baseUrl + '/models') -Method Get -Headers @{ Authorization = 'Bearer ' + $key } -TimeoutSec 20 -ErrorAction Stop
-    return @(
-        foreach ($item in @($response.data)) {
-            if ($null -eq $item) { continue }
-            $id = if ($null -ne $item.id) { [string]$item.id } elseif ($null -ne $item.name) { [string]$item.name } else { '' }
-            if ([string]::IsNullOrWhiteSpace($id)) { continue }
-            [pscustomobject]@{
-                name = ($id -replace '^models/','')
-                displayName = if ($null -ne $item.name) { [string]$item.name } else { $id }
-            }
-        }
-    )
-}
-
 function ConvertTo-GemmaOpenAIMessageContent {
     param([object[]]$Parts)
     $content = New-Object System.Collections.Generic.List[object]
@@ -129,15 +104,11 @@ function Build-GemmaOpenAIChatPayload {
     }
     $tools = @(ConvertTo-GemmaOpenAITools -GeminiTools $GeminiTools)
     if ($tools.Count -gt 0) { $payload.tools = $tools; $payload.tool_choice = 'auto' }
-    $activeProvider = [string]$script:Provider
-    if ([string]::IsNullOrWhiteSpace($activeProvider)) { $activeProvider = 'openai' }
-    $effectiveEffort = Get-GemmaRequestEffort -Provider $activeProvider -Model $script:MODEL
-    if ($activeProvider -eq 'openai') {
-        $payload.reasoning_effort = $effectiveEffort
-    }
+    $effectiveEffort = Get-GemmaRequestEffort -Provider 'openai' -Model $script:MODEL
+    $payload.reasoning_effort = $effectiveEffort
     if ($null -ne $MIRA_OPENAI_MAX_COMPLETION_TOKENS) { $payload.max_completion_tokens = [int]$MIRA_OPENAI_MAX_COMPLETION_TOKENS }
     # GPT-6 reasoning requests reject sampling controls such as temperature.
-    if ($activeProvider -eq 'openai' -and $effectiveEffort -eq 'none' -and $null -ne $MIRA_OPENAI_TEMPERATURE) { $payload.temperature = [double]$MIRA_OPENAI_TEMPERATURE }
+    if ($effectiveEffort -eq 'none' -and $null -ne $MIRA_OPENAI_TEMPERATURE) { $payload.temperature = [double]$MIRA_OPENAI_TEMPERATURE }
     if ($null -ne $MIRA_OPENAI_RESPONSE_FORMAT) { $payload.response_format = $MIRA_OPENAI_RESPONSE_FORMAT }
     return $payload
 }
