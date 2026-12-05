@@ -52,10 +52,11 @@
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
+        $streamNvidia = ($usingNvidia -and $streamMode -ne 'off')
         $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and $streamMode -ne 'off')
-        $streamingActive = ($streamOpenAIResponses -or $streamGoogle)
-        if ($streamOpenAIResponses) {
-            # Luna uses the Responses API SSE stream when streaming is enabled.
+        $streamingActive = ($streamOpenAIResponses -or $streamGoogle -or $streamNvidia)
+        if ($streamOpenAIResponses -or $streamNvidia) {
+            # SSE streaming (OpenAI Responses for Luna, OpenAI-compatible chat completions for NVIDIA).
             $payloadObj.stream = $true
         }
         $usingAntigravityOAuth = ($script:Provider -eq 'antigravity')
@@ -160,7 +161,7 @@
             $powershell = [Management.Automation.PowerShell]::Create()
             $powershell.Runspace = $runspace
             [void]$powershell.AddScript({
-                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes)
+                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes, $streamNvidiaChat)
                 $getProviderRateHeaders = {
                     param($Headers)
                     $snapshot = @{}
@@ -700,13 +701,40 @@
                 }
                 if ($providerName -eq 'nvidia') {
                     $lastFailure = ''
+                    $nvidiaReplayState = @{ Text = ''; ReplayLimit = 0; ReplayOffset = 0 }
+                    $emitNvidiaText = {
+                        param([string]$Value)
+                        if ([string]::IsNullOrEmpty($Value)) { return }
+                        if ($nvidiaReplayState.ReplayLimit -gt 0 -and $nvidiaReplayState.ReplayOffset -lt $nvidiaReplayState.ReplayLimit) {
+                            $matched = 0
+                            while ($matched -lt $Value.Length -and
+                                   $nvidiaReplayState.ReplayOffset -lt $nvidiaReplayState.ReplayLimit -and
+                                   $Value[$matched] -ceq $nvidiaReplayState.Text[$nvidiaReplayState.ReplayOffset]) {
+                                $matched++
+                                $nvidiaReplayState.ReplayOffset++
+                            }
+                            if ($matched -gt 0) { $Value = $Value.Substring($matched) }
+                            if ($Value.Length -gt 0 -and $nvidiaReplayState.ReplayOffset -lt $nvidiaReplayState.ReplayLimit) {
+                                $nvidiaReplayState.ReplayOffset = $nvidiaReplayState.ReplayLimit
+                            }
+                        }
+                        if (-not [string]::IsNullOrEmpty($Value)) {
+                            $nvidiaReplayState.Text += $Value
+                            $streamState.TextStarted = $true
+                            $streamQueue.Enqueue($Value)
+                        }
+                    }
                     for ($keyOffset = 0; $keyOffset -lt $keyPool.Count; $keyOffset++) {
                         $keyIndex = ($keyStart + $keyOffset) % $keyPool.Count
-                        $authHeaders = @{ Authorization = ('Bearer ' + [string]$keyPool[$keyIndex]) }
                         for ($attempt = 0; $attempt -lt 3; $attempt++) {
                             $requestStats.ErrorCode = ''
                             $requestStats.ErrorType = ''
                             $requestStats.ErrorMessage = ''
+                            $requestStats.StreamEventType = ''
+                            if ($nvidiaReplayState.Text.Length -gt 0) {
+                                $nvidiaReplayState.ReplayLimit = $nvidiaReplayState.Text.Length
+                                $nvidiaReplayState.ReplayOffset = 0
+                            }
                             $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
                             $requestStats.LastKeyIndex = $keyIndex
                             $requestStats.KeyCount = $keyPool.Count
@@ -715,25 +743,177 @@
                             }
                             $httpResponse = $null
                             $httpRequest = $null
+                            $sseReader = $null
                             try {
                                 $httpRequest = [System.Net.HttpWebRequest]::Create($u)
                                 $httpRequest.Method = 'POST'
                                 $httpRequest.ContentType = 'application/json; charset=utf-8'
-                                $httpRequest.Accept = 'application/json'
+                                $httpRequest.Accept = if ($streamNvidiaChat) { 'text/event-stream' } else { 'application/json' }
                                 $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
                                 $httpRequest.Timeout = 180000
                                 $httpRequest.ReadWriteTimeout = 180000
                                 $httpRequest.ContentLength = [long]$b.Length
+                                $httpRequest.AllowReadStreamBuffering = $false
+                                $streamState.Request = $httpRequest
                                 $requestStream = $httpRequest.GetRequestStream()
                                 try { $requestStream.Write($b,0,$b.Length) }
                                 finally { $requestStream.Dispose() }
                                 $httpResponse = $httpRequest.GetResponse()
                                 & $captureProviderResponse $httpResponse
                                 $responseStream = $httpResponse.GetResponseStream()
-                                $responseReader = New-Object System.IO.StreamReader($responseStream,[System.Text.Encoding]::UTF8,$true)
-                                $responseText = $responseReader.ReadToEnd()
-                                $responseReader.Dispose()
-                                $successResponse = $responseText | ConvertFrom-Json -ErrorAction Stop
+
+                                if (-not $streamNvidiaChat) {
+                                    $responseReader = New-Object System.IO.StreamReader($responseStream,[System.Text.Encoding]::UTF8,$true)
+                                    $responseText = $responseReader.ReadToEnd()
+                                    $responseReader.Dispose()
+                                    $successResponse = $responseText | ConvertFrom-Json -ErrorAction Stop
+                                    return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru)
+                                }
+
+                                # OpenAI-compatible SSE chat completions (NVIDIA NIM).
+                                $sseReader = New-Object System.IO.StreamReader($responseStream,[System.Text.Encoding]::UTF8,$true)
+                                $eventData = New-Object 'System.Collections.Generic.List[string]'
+                                $contentText = ''
+                                $reasoningText = ''
+                                $finishReason = ''
+                                $modelName = ''
+                                $usageObj = $null
+                                $toolCallMap = @{}
+                                $toolCallOrder = New-Object 'System.Collections.Generic.List[string]'
+
+                                $flushEvent = {
+                                    param([string]$EventJson)
+                                    if ([string]::IsNullOrWhiteSpace($EventJson)) { return $null }
+                                    if ($EventJson -eq '[DONE]') { return '[DONE]' }
+                                    try { $evt = $EventJson | ConvertFrom-Json -ErrorAction Stop }
+                                    catch { throw "NVIDIA returned malformed SSE data: $($_.Exception.Message)" }
+                                    if ($null -ne $evt.error) {
+                                        $msg = [string]$evt.error.message
+                                        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = $EventJson }
+                                        $requestStats.ErrorCode = [string]$evt.error.code
+                                        $requestStats.ErrorType = [string]$evt.error.type
+                                        $requestStats.ErrorMessage = $msg
+                                        throw "NVIDIA stream failed: $msg"
+                                    }
+                                    if ($null -ne $evt.model) { $script:_nvidiaModelName = [string]$evt.model }
+                                    if ($null -ne $evt.usage) { $script:_nvidiaUsage = $evt.usage }
+                                    $choice = $null
+                                    if ($null -ne $evt.choices -and @($evt.choices).Count -gt 0) { $choice = @($evt.choices)[0] }
+                                    if ($null -eq $choice) { return $null }
+                                    if ($null -ne $choice.finish_reason -and -not [string]::IsNullOrWhiteSpace([string]$choice.finish_reason)) {
+                                        $script:_nvidiaFinishReason = [string]$choice.finish_reason
+                                    }
+                                    $delta = $choice.delta
+                                    if ($null -eq $delta) { return $null }
+
+                                    # Reasoning/thought deltas (do not stream to visible output; keep collapsed).
+                                    $rDelta = $null
+                                    if ($null -ne $delta.reasoning_content) { $rDelta = $delta.reasoning_content }
+                                    elseif ($null -ne $delta.reasoning) { $rDelta = $delta.reasoning }
+                                    if ($null -ne $rDelta) {
+                                        if ($rDelta -is [string]) { $script:_nvidiaReasoning += $rDelta }
+                                        elseif ($rDelta -is [array]) {
+                                            foreach ($rItem in $rDelta) {
+                                                if ($rItem -is [string]) { $script:_nvidiaReasoning += $rItem }
+                                                elseif ($null -ne $rItem.text) { $script:_nvidiaReasoning += [string]$rItem.text }
+                                            }
+                                        }
+                                    }
+
+                                    # Visible content deltas.
+                                    if ($null -ne $delta.content) {
+                                        if ($delta.content -is [string]) {
+                                            $script:_nvidiaContent += $delta.content
+                                            & $emitNvidiaText ([string]$delta.content)
+                                        } elseif ($delta.content -is [array]) {
+                                            foreach ($cItem in $delta.content) {
+                                                $cText = $null
+                                                if ($cItem -is [string]) { $cText = [string]$cItem }
+                                                elseif ($null -ne $cItem.text) { $cText = [string]$cItem.text }
+                                                if (-not [string]::IsNullOrEmpty($cText)) {
+                                                    $script:_nvidiaContent += $cText
+                                                    & $emitNvidiaText $cText
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    # Tool call deltas (accumulate by index/id).
+                                    if ($null -ne $delta.tool_calls) {
+                                        foreach ($tc in @($delta.tool_calls)) {
+                                            if ($null -eq $tc) { continue }
+                                            $tcIndex = ''
+                                            try { $tcIndex = [string]$tc.index } catch {}
+                                            $tcId = ''
+                                            try { $tcId = [string]$tc.id } catch {}
+                                            $key = if (-not [string]::IsNullOrWhiteSpace($tcIndex)) { 'idx:' + $tcIndex } elseif (-not [string]::IsNullOrWhiteSpace($tcId)) { 'id:' + $tcId } else { 'idx:' + [string]$script:_nvidiaToolOrder.Count }
+                                            if (-not $script:_nvidiaToolMap.ContainsKey($key)) {
+                                                $script:_nvidiaToolMap[$key] = @{ id = $tcId; type = 'function'; function = @{ name = ''; arguments = '' } }
+                                                [void]$script:_nvidiaToolOrder.Add($key)
+                                            }
+                                            $entry = $script:_nvidiaToolMap[$key]
+                                            if (-not [string]::IsNullOrWhiteSpace($tcId)) { $entry.id = $tcId }
+                                            if ($null -ne $tc.type -and -not [string]::IsNullOrWhiteSpace([string]$tc.type)) { $entry.type = [string]$tc.type }
+                                            if ($null -ne $tc.function) {
+                                                if ($null -ne $tc.function.name -and -not [string]::IsNullOrWhiteSpace([string]$tc.function.name)) { $entry.function.name = [string]$tc.function.name }
+                                                if ($null -ne $tc.function.arguments) {
+                                                    # arguments usually stream as string fragments
+                                                    if ($tc.function.arguments -is [string]) { $entry.function.arguments = [string]$entry.function.arguments + [string]$tc.function.arguments }
+                                                    else { $entry.function.arguments = [string]$entry.function.arguments + ([string]($tc.function.arguments | ConvertTo-Json -Compress -Depth 20)) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    return $null
+                                }
+
+                                # Use script-scoped accumulators so the flushEvent scriptblock can mutate them.
+                                $script:_nvidiaContent = ''
+                                $script:_nvidiaReasoning = ''
+                                $script:_nvidiaFinishReason = ''
+                                $script:_nvidiaModelName = ''
+                                $script:_nvidiaUsage = $null
+                                $script:_nvidiaToolMap = @{}
+                                $script:_nvidiaToolOrder = New-Object 'System.Collections.Generic.List[string]'
+
+                                $done = $false
+                                while (($sseLine = $sseReader.ReadLine()) -ne $null) {
+                                    if ($sseLine.Length -eq 0) {
+                                        if ($eventData.Count -eq 0) { continue }
+                                        $eventJson = [string]::Join("`n", $eventData.ToArray())
+                                        $eventData.Clear()
+                                        $r = & $flushEvent $eventJson
+                                        if ($r -eq '[DONE]') { $done = $true; break }
+                                        continue
+                                    }
+                                    if ($sseLine.StartsWith('data:')) {
+                                        [void]$eventData.Add($sseLine.Substring(5).TrimStart())
+                                    }
+                                }
+                                if (-not $done -and $eventData.Count -gt 0) {
+                                    $eventJson = [string]::Join("`n", $eventData.ToArray())
+                                    $eventData.Clear()
+                                    [void](& $flushEvent $eventJson)
+                                }
+
+                                $toolCallsOut = @()
+                                foreach ($k in $script:_nvidiaToolOrder) {
+                                    $e = $script:_nvidiaToolMap[$k]
+                                    $toolCallsOut += @{ id = [string]$e.id; type = [string]$e.type; function = @{ name = [string]$e.function.name; arguments = [string]$e.function.arguments } }
+                                }
+
+                                $messageObj = [ordered]@{ role = 'assistant'; content = [string]$script:_nvidiaContent }
+                                if (-not [string]::IsNullOrWhiteSpace([string]$script:_nvidiaReasoning)) { $messageObj.reasoning_content = [string]$script:_nvidiaReasoning }
+                                if ($toolCallsOut.Count -gt 0) { $messageObj.tool_calls = @($toolCallsOut) }
+
+                                $successResponse = [pscustomobject]@{
+                                    model = [string]$script:_nvidiaModelName
+                                    choices = @([pscustomobject]@{
+                                        finish_reason = [string]$script:_nvidiaFinishReason
+                                        message = [pscustomobject]$messageObj
+                                    })
+                                    usage = $script:_nvidiaUsage
+                                }
                                 return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru)
                             } catch {
                                 $errorBody = ''
@@ -771,10 +951,10 @@
                                 }
                                 $requestStats.ErrorCode = $errorCode
                                 $requestStats.ErrorType = $errorType
-                                $requestStats.ErrorMessage = $errorMessage
+                                $requestStats.ErrorMessage = if (-not [string]::IsNullOrWhiteSpace($errorMessage)) { $errorMessage } else { [string]$_.Exception.Message }
                                 $detail = if (-not [string]::IsNullOrWhiteSpace($errorBody)) { $errorBody } else { $_.Exception.Message }
                                 $lastFailure = "NVIDIA API request failed (HTTP $status, key slot $($keyIndex + 1)/$($keyPool.Count)): $detail"
-                                $transient = ($status -in @(408,409,429,500,502,503,504))
+                                $transient = ($status -in @(408,409,429,500,502,503,504)) -or ([string]$_.Exception.Message -match '(?i)timeout|connection reset|connection closed|name resolution|unexpected end|unexpected eof|stream ended')
                                 $keyFailure = ($status -in @(401,403)) -or
                                     ($errorCode -in @('invalid_api_key','incorrect_api_key','authentication_error','insufficient_permissions','permission_denied','rate_limit_exceeded','insufficient_quota'))
                                 $shouldRotateKey = ($keyFailure -and ($keyOffset + 1) -lt $keyPool.Count)
@@ -788,7 +968,10 @@
                                 }
                                 Start-Sleep -Seconds ([int]$delay)
                             } finally {
+                                if ($null -ne $sseReader) { try { $sseReader.Dispose() } catch {} }
                                 if ($null -ne $httpResponse) { try { $httpResponse.Close() } catch {} }
+                                if ($null -ne $httpRequest) { try { $httpRequest.Abort() } catch {} }
+                                if ($null -ne $streamState) { $streamState.Request = $null }
                             }
                         }
                     }
@@ -1087,7 +1270,7 @@
                         Start-Sleep -Seconds ([int]$delay)
                     }
                 }
-            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAIResponses).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($script:OpenAIKeyRotationErrorCodes))
+            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAIResponses).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($script:OpenAIKeyRotationErrorCodes)).AddArgument([bool]$streamNvidia)
             $asyncResult = $powershell.BeginInvoke()
 
             $cancelled = $false
