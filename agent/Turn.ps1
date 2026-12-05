@@ -39,17 +39,20 @@
         }
 
         $usingOpenAI = ($script:Provider -eq 'openai')
+        $usingNvidia = ($script:Provider -eq 'nvidia')
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingOpenAI) {
             $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
+        } elseif ($usingNvidia) {
+            $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } else {
             $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
-        $streamGoogle = (-not $usingOpenAI -and $streamMode -ne 'off')
+        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and $streamMode -ne 'off')
         $streamingActive = ($streamOpenAIResponses -or $streamGoogle)
         if ($streamOpenAIResponses) {
             # Luna uses the Responses API SSE stream when streaming is enabled.
@@ -87,6 +90,14 @@
             else { $url = 'https://api.openai.com/v1/chat/completions' }
             $requestHeaders = @{}
             $requestProviderName = 'openai'
+        } elseif ($usingNvidia) {
+            $requestApiKeys = @(Get-GemmaNvidiaApiKeys)
+            if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA NIM API key is not configured. Set NVIDIA_API_KEY (or NIM_API_KEY/NGC_API_KEY).' }
+            if ($null -ne $script:MiraNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:MiraNvidiaApiKeyIndex % $requestApiKeys.Count) }
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $url = 'https://integrate.api.nvidia.com/v1/chat/completions'
+            $requestHeaders = @{}
+            $requestProviderName = 'nvidia'
         } else {
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
@@ -687,6 +698,102 @@
                     }
                     throw "Gemini request failed with all configured API keys. $lastFailure"
                 }
+                if ($providerName -eq 'nvidia') {
+                    $lastFailure = ''
+                    for ($keyOffset = 0; $keyOffset -lt $keyPool.Count; $keyOffset++) {
+                        $keyIndex = ($keyStart + $keyOffset) % $keyPool.Count
+                        $authHeaders = @{ Authorization = ('Bearer ' + [string]$keyPool[$keyIndex]) }
+                        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                            $requestStats.ErrorCode = ''
+                            $requestStats.ErrorType = ''
+                            $requestStats.ErrorMessage = ''
+                            $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
+                            $requestStats.LastKeyIndex = $keyIndex
+                            $requestStats.KeyCount = $keyPool.Count
+                            if (-not $requestStats.KeySlotsTried.Contains($keyIndex + 1)) {
+                                [void]$requestStats.KeySlotsTried.Add($keyIndex + 1)
+                            }
+                            $httpResponse = $null
+                            $httpRequest = $null
+                            try {
+                                $httpRequest = [System.Net.HttpWebRequest]::Create($u)
+                                $httpRequest.Method = 'POST'
+                                $httpRequest.ContentType = 'application/json; charset=utf-8'
+                                $httpRequest.Accept = 'application/json'
+                                $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
+                                $httpRequest.Timeout = 180000
+                                $httpRequest.ReadWriteTimeout = 180000
+                                $httpRequest.ContentLength = [long]$b.Length
+                                $requestStream = $httpRequest.GetRequestStream()
+                                try { $requestStream.Write($b,0,$b.Length) }
+                                finally { $requestStream.Dispose() }
+                                $httpResponse = $httpRequest.GetResponse()
+                                & $captureProviderResponse $httpResponse
+                                $responseStream = $httpResponse.GetResponseStream()
+                                $responseReader = New-Object System.IO.StreamReader($responseStream,[System.Text.Encoding]::UTF8,$true)
+                                $responseText = $responseReader.ReadToEnd()
+                                $responseReader.Dispose()
+                                $successResponse = $responseText | ConvertFrom-Json -ErrorAction Stop
+                                return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru)
+                            } catch {
+                                $errorBody = ''
+                                $status = 0
+                                $retryAfter = 0
+                                if ($_.Exception.Response) {
+                                    $httpResponse = $_.Exception.Response
+                                    & $captureProviderResponse $httpResponse
+                                    $status = [int]$httpResponse.StatusCode
+                                    $retryAfterHeader = ''
+                                    try { $retryAfterHeader = [string]$httpResponse.Headers['Retry-After'] } catch {}
+                                    $retryAfter = 0
+                                    if ([double]::TryParse($retryAfterHeader, [ref]$retryAfter)) { $retryAfter = [int][Math]::Ceiling($retryAfter) }
+                                    $stream = $httpResponse.GetResponseStream()
+                                    $reader = New-Object System.IO.StreamReader($stream)
+                                    $errorBody = $reader.ReadToEnd()
+                                    $reader.Close()
+                                } elseif ($_.Exception.InnerException -and $_.Exception.InnerException.Response) {
+                                    $httpResponse = $_.Exception.InnerException.Response
+                                    & $captureProviderResponse $httpResponse
+                                    $status = [int]$httpResponse.StatusCode
+                                }
+                                $errorCode = ''
+                                $errorMessage = ''
+                                $errorType = ''
+                                if (-not [string]::IsNullOrWhiteSpace($errorBody)) {
+                                    try {
+                                        $parsedError = $errorBody | ConvertFrom-Json -ErrorAction Stop
+                                        if ($null -ne $parsedError.error) {
+                                            $errorCode = [string]$parsedError.error.code
+                                            $errorMessage = [string]$parsedError.error.message
+                                            $errorType = [string]$parsedError.error.type
+                                        }
+                                    } catch {}
+                                }
+                                $requestStats.ErrorCode = $errorCode
+                                $requestStats.ErrorType = $errorType
+                                $requestStats.ErrorMessage = $errorMessage
+                                $detail = if (-not [string]::IsNullOrWhiteSpace($errorBody)) { $errorBody } else { $_.Exception.Message }
+                                $lastFailure = "NVIDIA API request failed (HTTP $status, key slot $($keyIndex + 1)/$($keyPool.Count)): $detail"
+                                $transient = ($status -in @(408,409,429,500,502,503,504))
+                                $keyFailure = ($status -in @(401,403)) -or
+                                    ($errorCode -in @('invalid_api_key','incorrect_api_key','authentication_error','insufficient_permissions','permission_denied','rate_limit_exceeded','insufficient_quota'))
+                                $shouldRotateKey = ($keyFailure -and ($keyOffset + 1) -lt $keyPool.Count)
+                                if ($shouldRotateKey) { break }
+                                $isLastAttempt = ($attempt -ge 2)
+                                if (-not $transient -or $isLastAttempt) { throw $lastFailure }
+                                $delay = [Math]::Min(8,[Math]::Pow(2,$attempt))
+                                if ($retryAfter -gt 0) {
+                                    if ($retryAfter -gt 60) { throw "NVIDIA Retry-After is $retryAfter seconds; deferring request. $lastFailure" }
+                                    $delay = $retryAfter
+                                }
+                                Start-Sleep -Seconds ([int]$delay)
+                            } finally {
+                                if ($null -ne $httpResponse) { try { $httpResponse.Close() } catch {} }
+                            }
+                        }
+                    }
+                    throw "NVIDIA request failed with all configured API keys. $lastFailure"
+                }
                 if ($providerName -eq 'openai') {
                     $lastFailure = ''
                     $openAIReplayState = @{ Text = ''; ReplayLimit = 0; ReplayOffset = 0 }
@@ -1204,7 +1311,7 @@
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1305,6 +1412,13 @@
                 } else {
                     $response = ConvertFrom-GemmaOpenAIResponse -OpenAIResponse $response
                 }
+            } elseif ($usingNvidia) {
+                $usedKeyIndex = $requestKeyIndex
+                if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
+                $script:MiraNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $requestStats.LastKeyIndex = $usedKeyIndex
+                $requestStats.KeyCount = $requestApiKeys.Count
+                $response = ConvertFrom-GemmaNvidiaChatResponse -Response $response
             } elseif ($requestProviderName -eq 'gemini') {
                 $usedKeyIndex = $requestKeyIndex
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
@@ -1422,7 +1536,7 @@
                     [void]$functionResponseObjects.Add($functionResponse)
                 }
 
-                if ($usingOpenAI) {
+                if ($usingOpenAI -or $usingNvidia) {
                     # OpenAI-compatible histories keep one tool result message per call.
                     foreach ($functionResponse in $functionResponseObjects) {
                         [void]$Contents.Add(@{
@@ -1446,6 +1560,9 @@
             if ($usingOpenAIResponses -and $null -ne $response.webCitations) {
                 $webCitationText = Format-GemmaOpenAIWebCitations -Citations @($response.webCitations)
             }
+            $thoughtTextParts = @(
+                $modelParts | Where-Object { $null -ne $_.text -and $_.thought } | ForEach-Object { [string]$_.text }
+            )
             $replyTextParts = @(
                 $modelParts | Where-Object { $null -ne $_.text -and ($script:VerboseOutput -or -not $_.thought) } |
                     ForEach-Object {
@@ -1459,6 +1576,12 @@
                 $reply = ([string]$streamDisplayState.OutputText).Trim()
             } else {
                 $reply = Normalize-MiraReply ($replyTextParts -join "`n")
+            }
+            # NVIDIA (and other providers) may return reasoning/thought parts.
+            # Per UX: always show thoughts, but collapsed (expand with Ctrl+O / .output).
+            $thoughtText = (($thoughtTextParts -join "`n").Trim())
+            if (-not [string]::IsNullOrWhiteSpace($thoughtText) -and -not $script:VerboseOutput -and -not $script:CommandMode) {
+                Write-GemmaCollapsedBlock -Text $thoughtText -Label 'thoughts'
             }
             if ($script:CommandMode -and -not $streamedFinalResponse) { $reply = [regex]::Replace($reply.Trim(),'(?s)^```[a-zA-Z0-9_-]*\s*|\s*```$','').Trim() }
             $script:LastAssistantReply = $reply

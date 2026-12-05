@@ -72,6 +72,24 @@ function Get-GemmaModelCatalog {
         $statuses['openai'] = 'No OpenAI model configured'
     }
 
+    # NVIDIA NIM: fetch only free chat-capable models from integrate catalog.
+    $nvidiaKeys = @(Get-GemmaNvidiaApiKeys)
+    if ($nvidiaKeys.Count -gt 0) {
+        try {
+            $nvidiaModels = @(Get-GemmaNvidiaModels)
+            foreach ($item in $nvidiaModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'nvidia' -Item $item
+            }
+            if ($nvidiaModels.Count -eq 0) {
+                $statuses['nvidia'] = 'No free chat models returned'
+            }
+        } catch {
+            $statuses['nvidia'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    } else {
+        $statuses['nvidia'] = 'No NVIDIA NIM API key configured'
+    }
+
     # Antigravity OAuth has its own catalogue and must not be conflated with
     # the Gemini Developer API catalogue.
     $antigravityTokenPath = Get-AntigravityTokenPath
@@ -135,6 +153,7 @@ function Read-GemmaModelSelection {
     if ($null -eq $ProviderStatuses) { $ProviderStatuses = @{} }
     $providerDefinitions = @(
         [pscustomobject]@{ Id = 'openai'; Label = 'OpenAI' },
+        [pscustomobject]@{ Id = 'nvidia'; Label = 'NVIDIA NIM' },
         [pscustomobject]@{ Id = 'antigravity'; Label = 'Antigravity' },
         [pscustomobject]@{ Id = 'gemini'; Label = 'Google AI Studio API' }
     )
@@ -400,12 +419,16 @@ function Read-GemmaModelSelection {
 
 function Set-GemmaActiveModel {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','antigravity','gemini')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','antigravity','gemini')][string]$Provider,
         [Parameter(Mandatory = $true)][string]$Model
     )
 
     if ($Provider -eq 'openai' -and @(Get-GemmaOpenAIApiKeys).Count -eq 0) {
         Write-Host '[OpenAI API key is not configured. Add a key to the explicit OpenAI key list in Defaults.ps1.]' -ForegroundColor Yellow
+        return $false
+    }
+    if ($Provider -eq 'nvidia' -and @(Get-GemmaNvidiaApiKeys).Count -eq 0) {
+        Write-Host '[NVIDIA NIM API key is not configured. Set NVIDIA_API_KEY (or NIM_API_KEY/NGC_API_KEY).]' -ForegroundColor Yellow
         return $false
     }
     if ($Provider -eq 'antigravity' -and -not (Test-Path -LiteralPath (Get-AntigravityTokenPath) -PathType Leaf)) {
@@ -422,6 +445,7 @@ function Set-GemmaActiveModel {
 
     $providerLabel = switch ($Provider) {
         'openai' { 'OpenAI' }
+        'nvidia' { 'NVIDIA NIM' }
         'antigravity' { 'Antigravity' }
         'gemini' { 'Google AI Studio API' }
     }
@@ -446,14 +470,14 @@ function Invoke-GemmaModelPicker {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
-        if ($requested -match '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
+        if ($requested -match '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
             Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
             return
         }
 
         $providerMatch = [regex]::Match(
             $requested,
-            '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
+            '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
         )
         if ($providerMatch.Success) {
@@ -529,7 +553,8 @@ function Invoke-GemmaModelPicker {
         if ($activeMatches.Count -eq 1) {
             $matchingModels = $activeMatches
         } else {
-            Write-Host ("[Model '{0}' is available from multiple providers. Use .model antigravity:{0} or .model google-ai-studio:{0}.]" -f $requestedId) -ForegroundColor Yellow
+            $choices = @($matchingModels | ForEach-Object { [string]$_.provider + ':' + $requestedId } | Sort-Object -Unique)
+        Write-Host ("[Model '{0}' is available from multiple providers. Use one of: {1}]" -f $requestedId, ($choices -join ', ')) -ForegroundColor Yellow
             return
         }
     }

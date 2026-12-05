@@ -203,7 +203,7 @@ function Invoke-GemmaAgentCommand {
 
 function Add-GemmaUsageRecord {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity')][string]$Provider,
+        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider,
         [Parameter(Mandatory=$true)][string]$Model,
         [bool]$Succeeded = $true,
         [int]$InputTokens = 0,
@@ -337,6 +337,7 @@ function Invoke-GemmaUsageCommand {
         'openai' { 'OpenAI' }
         'gemini' { 'Google AI Studio API' }
         'antigravity' { 'Antigravity' }
+        'nvidia' { 'NVIDIA NIM' }
         default { if ($activeProvider) { $activeProvider } else { 'Unknown provider' } }
     }
 
@@ -364,7 +365,7 @@ function Invoke-GemmaUsageCommand {
     if ($null -ne $stats.LastRequest) {
         $last = $stats.LastRequest
         $keyText = ''
-        if ($last.Provider -in @('openai','gemini') -and $last.KeyCount -gt 0) {
+        if ($last.Provider -in @('openai','gemini','nvidia') -and $last.KeyCount -gt 0) {
             $triedText = ''
             if (@($last.KeySlotsTried).Count -gt 0) {
                 $triedText = ' (tried ' + ((@($last.KeySlotsTried) | ForEach-Object { [string]$_ }) -join ',') + ')'
@@ -403,6 +404,19 @@ function Invoke-GemmaUsageCommand {
                     $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
             } else {
                 Write-Host 'OpenAI key candidates: none configured.' -ForegroundColor DarkGray
+            }
+        }
+        'nvidia' {
+            $activeKeys = @(Get-GemmaNvidiaApiKeys)
+            $nextKeyIndex = 0
+            if ($null -ne $script:MiraNvidiaApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:MiraNvidiaApiKeyIndex % $activeKeys.Count
+            }
+            if ($activeKeys.Count -gt 0) {
+                Write-Host ("NVIDIA NIM key candidates: {0} configured | next slot {1}/{2}" -f
+                    $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
+            } else {
+                Write-Host 'NVIDIA NIM key candidates: none configured (set NVIDIA_API_KEY/NIM_API_KEY/NGC_API_KEY).' -ForegroundColor DarkGray
             }
         }
         'gemini' {

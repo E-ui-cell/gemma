@@ -308,16 +308,25 @@ function Write-GemmaCommandTrace {
     }
 }
 
+function Write-GemmaCollapsedBlock {
+    param(
+        [string]$Text,
+        [string]$Label = 'output'
+    )
+
+    $content = ([string]$Text).TrimEnd()
+    if ([string]::IsNullOrWhiteSpace($content)) { return }
+
+    $script:LastToolOutput = $content
+    $script:LastToolOutputLabel = $Label
+    $script:LastToolOutputExpanded = $false
+    $lines = @($content -split "`r?`n")
+    Write-Host ('    + {0} {1} line(s)' -f $Label, $lines.Count) -ForegroundColor DarkGray
+}
+
 function Write-GemmaCommandResultPreview {
     param([string]$Output)
-
-    $text = ([string]$Output).TrimEnd()
-    if ([string]::IsNullOrWhiteSpace($text)) { return }
-
-    $script:LastToolOutput = $text
-    $script:LastToolOutputExpanded = $false
-    $lines = @($text -split "`r?`n")
-    Write-Host ('    + output {0} line(s)' -f $lines.Count) -ForegroundColor DarkGray
+    Write-GemmaCollapsedBlock -Text $Output -Label 'output'
 }
 
 function Invoke-GemmaOutputCommand {
@@ -327,19 +336,20 @@ function Invoke-GemmaOutputCommand {
     )
 
     if ([string]::IsNullOrWhiteSpace([string]$script:LastToolOutput)) {
-        Write-Host 'No command output to expand.' -ForegroundColor DarkGray
+        Write-Host 'No collapsed output to expand.' -ForegroundColor DarkGray
         return
     }
+    $label = if ([string]::IsNullOrWhiteSpace([string]$script:LastToolOutputLabel)) { 'output' } else { [string]$script:LastToolOutputLabel }
     if ($Toggle) { $script:LastToolOutputExpanded = -not [bool]$script:LastToolOutputExpanded }
     elseif ($Collapse) { $script:LastToolOutputExpanded = $false }
     else { $script:LastToolOutputExpanded = $true }
 
     if (-not $script:LastToolOutputExpanded) {
         $lines = @([string]$script:LastToolOutput -split "`r?`n")
-        Write-Host ('    + output {0} line(s)' -f $lines.Count) -ForegroundColor DarkGray
+        Write-Host ('    + {0} {1} line(s)' -f $label, $lines.Count) -ForegroundColor DarkGray
         return
     }
-    Write-Host '    output' -ForegroundColor DarkGray
+    Write-Host ('    ' + $label) -ForegroundColor DarkGray
     Write-Host ([string]$script:LastToolOutput)
 }
 

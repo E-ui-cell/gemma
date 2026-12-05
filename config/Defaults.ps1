@@ -22,7 +22,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # USER CONFIGURATION — all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
-$MIRA_DEFAULT_PROVIDER = 'antigravity'       # 'antigravity', 'gemini', or 'openai'; no automatic provider switching
+$MIRA_DEFAULT_PROVIDER = 'antigravity'       # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
 $MIRA_DEFAULT_MODEL = 'gemini-3.1-flash-lite'
 $MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
 # Provider overrides ($null inherits the shared/default effort).
@@ -30,6 +30,7 @@ $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high,
 $MIRA_OPENAI_LUNA_EFFORT = $null            # Optional model-specific override; $null inherits .effort
 $MIRA_GEMINI_EFFORT = $null                  # low, medium, high
 $MIRA_ANTIGRAVITY_EFFORT = $null             # low, medium, high
+$MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA NIM reasoning_effort)
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
@@ -62,6 +63,12 @@ $MIRA_OPENAI_DEFAULT_MODEL = 'gpt-6-luna'
 $MIRA_OPENAI_MAX_COMPLETION_TOKENS = $null
 $MIRA_OPENAI_TEMPERATURE = $null                 # Chat Completions only
 $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to each endpoint's format
+
+# NVIDIA NIM settings (OpenAI-compatible Chat Completions at integrate.api.nvidia.com).
+# Only free chat-capable models from the integrate catalog are exposed.
+$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
+$MIRA_NVIDIA_MAX_TOKENS = $null
+$MIRA_NVIDIA_TEMPERATURE = $null
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.
@@ -106,6 +113,14 @@ $script:OpenAIApiKeys = @(
     ForEach-Object { ([string]$_).Trim() }
 $script:MiraOpenAIApiKeyIndex = 0
 
+$script:NvidiaApiKeys = @(
+    $env:NVIDIA_API_KEY
+    $env:NIM_API_KEY
+    $env:NGC_API_KEY
+) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
+    ForEach-Object { ([string]$_).Trim() }
+$script:MiraNvidiaApiKeyIndex = 0
+
 # Move to the next configured OpenAI key for these key/account-specific failures.
 # Organization TPM/usage limits are shared across that organization's keys.
 # Project-scoped limits may differ by project; rotation only helps if the next
@@ -123,6 +138,17 @@ $script:OpenAIKeyRotationErrorCodes = @(
     'organization_spend_limit_exceeded'
     'project_spend_limit_exceeded'
     'billing_hard_limit_reached'
+)
+
+# NVIDIA NIM uses OpenAI-compatible errors; rotate on key/auth/rate-limit failures.
+$script:NvidiaKeyRotationErrorCodes = @(
+    'invalid_api_key'
+    'incorrect_api_key'
+    'authentication_error'
+    'insufficient_permissions'
+    'permission_denied'
+    'rate_limit_exceeded'
+    'insufficient_quota'
 )
 
 # Session-local provider usage. These counters are updated from actual responses;
