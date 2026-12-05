@@ -16,6 +16,7 @@
 # other providers but are not offered while OpenCode is active.
 
 if ($null -eq $script:GemmaOpenCodeServiceCache) { $script:GemmaOpenCodeServiceCache = $null }
+if ($null -eq $script:GemmaOpenCodeModelVariants) { $script:GemmaOpenCodeModelVariants = @{} }
 
 # Last-resort catalogue used when the local server is not reachable. These are
 # the free models advertised by the OpenCode provider.
@@ -98,6 +99,35 @@ function Get-GemmaOpenCodeCredentialEntries {
     $entries = New-Object 'System.Collections.Generic.List[object]'
     $override = Get-GemmaOpenCodeEndpointOverrides
     if ($null -ne $override) { [void]$entries.Add($override) }
+
+    # Optional endpoint that publishes { url, password } for the current
+    # server run (a remote runner can serve it on the tailnet). This keeps the
+    # per-run password out of GEMMA's configuration.
+    $passwordUrl = ''
+    if (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SERVER_PASSWORD_URL)) {
+        $passwordUrl = [string]$env:OPENCODE_SERVER_PASSWORD_URL
+    } elseif (-not [string]::IsNullOrWhiteSpace([string]$MIRA_OPENCODE_PASSWORD_URL)) {
+        $passwordUrl = [string]$MIRA_OPENCODE_PASSWORD_URL
+    }
+    if (-not [string]::IsNullOrWhiteSpace($passwordUrl)) {
+        try {
+            $published = Invoke-RestMethod -Uri $passwordUrl -TimeoutSec 5 -ErrorAction Stop
+            $publishedPassword = ''
+            $publishedUrl = ''
+            if ($null -ne $published.password) { $publishedPassword = [string]$published.password }
+            if ($null -ne $published.url) { $publishedUrl = ([string]$published.url).Trim().TrimEnd('/') }
+            if (-not [string]::IsNullOrWhiteSpace($publishedPassword)) {
+                [void]$entries.Add([pscustomobject]@{
+                    Path = $passwordUrl
+                    Password = $publishedPassword
+                    Url = $publishedUrl
+                    ProcessId = 0
+                    Explicit = $true
+                })
+            }
+        } catch {}
+    }
+
     foreach ($path in @(Get-GemmaOpenCodeServiceFileCandidates)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
         try {
@@ -352,6 +382,20 @@ function Get-GemmaOpenCodeModels {
                 if (-not $isFree) { continue }
                 $id = ([string]$item.id).Trim()
                 if (-not [string]::IsNullOrWhiteSpace($id) -and -not $ids.Contains($id)) { [void]$ids.Add($id) }
+                # Remember the model's variants (for example low/high/max).
+                # They select the upstream reasoning effort when a session is
+                # created.
+                if (-not [string]::IsNullOrWhiteSpace($id)) {
+                    $variantIds = New-Object 'System.Collections.Generic.List[string]'
+                    foreach ($variant in @($item.variants)) {
+                        if ($null -eq $variant) { continue }
+                        $variantId = ([string]$variant.id).Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($variantId) -and -not $variantIds.Contains($variantId)) {
+                            [void]$variantIds.Add($variantId)
+                        }
+                    }
+                    $script:GemmaOpenCodeModelVariants[$id] = @($variantIds.ToArray())
+                }
             }
         } catch {}
     }
@@ -422,6 +466,37 @@ function Build-GemmaOpenCodePrompt {
     return $builder.ToString().Trim()
 }
 
+function Get-GemmaOpenCodeVariant {
+    param(
+        [Parameter(Mandatory = $true)][string]$Model,
+        [string]$Effort = ''
+    )
+
+    # The free models expose named variants that set the upstream reasoning
+    # effort. Map GEMMA's effort to the closest variant the model has.
+    if ([string]::IsNullOrWhiteSpace($Effort) -or $Effort -in @('none')) { return '' }
+    $variants = @()
+    if ($null -ne $script:GemmaOpenCodeModelVariants -and $script:GemmaOpenCodeModelVariants.ContainsKey($Model)) {
+        $variants = @($script:GemmaOpenCodeModelVariants[$Model])
+    }
+    if ($variants.Count -eq 0) { return '' }
+    if ($variants -contains $Effort) { return $Effort }
+
+    $rank = @{ minimal = 0; low = 1; medium = 2; high = 3; xhigh = 4; max = 5 }
+    $requestedRank = if ($rank.ContainsKey($Effort)) { [int]$rank[$Effort] } else { 2 }
+    $best = ''
+    $bestDistance = [int]::MaxValue
+    foreach ($variant in $variants) {
+        $variantRank = if ($rank.ContainsKey([string]$variant)) { [int]$rank[[string]$variant] } else { 2 }
+        $distance = [Math]::Abs($variantRank - $requestedRank)
+        if ($distance -lt $bestDistance) {
+            $bestDistance = $distance
+            $best = [string]$variant
+        }
+    }
+    return $best
+}
+
 function New-GemmaOpenCodeRequest {
     param(
         [Parameter(Mandatory = $true)][string]$Prompt,
@@ -448,7 +523,16 @@ function New-GemmaOpenCodeRequest {
             id = [string]$Model
             providerID = 'opencode'
         }
-    } | ConvertTo-Json -Depth 6
+    }
+    $effort = ''
+    if (Get-Command 'Get-GemmaRequestEffort' -ErrorAction SilentlyContinue) {
+        try { $effort = [string](Get-GemmaRequestEffort -Provider 'opencode' -Model $Model) } catch { $effort = '' }
+    }
+    $variant = Get-GemmaOpenCodeVariant -Model ([string]$Model) -Effort $effort
+    if (-not [string]::IsNullOrWhiteSpace($variant)) {
+        $sessionBody.model.variant = $variant
+    }
+    $sessionBody = $sessionBody | ConvertTo-Json -Depth 6
 
     $session = Invoke-RestMethod -Uri ($service.Url + '/api/session') -Method Post -Headers $headers -Body $sessionBody -TimeoutSec 30 -ErrorAction Stop
     $sessionId = [string]$session.data.id

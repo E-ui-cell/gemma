@@ -30,45 +30,54 @@ password, and keeps running in the background. Use `-Port`, `-BindAddress`, or
 
 GitHub Actions runner: use `.github/workflows/win-opencode.yml` from the runner
 repository (a Linux job that installs OpenCode, joins Tailscale as
-`win-opencode`, starts the server, and keeps it online). It needs the
-repository secret `TAILSCALE_AUTHKEY` (an ephemeral key).
+`win-opencode`, starts the server, keeps it online, and publishes the endpoint).
+It needs the repository secret `TAILSCALE_AUTHKEY` (an ephemeral key).
 
 The free-model quota is tied to the runner's public IP, so restarting the
 runner (usually a new IP) normally resets it.
 
-## GEMMA side (Win7)
+## GEMMA side
 
-Set the endpoint before starting GEMMA:
+`config/Defaults.ps1` already points at the runner:
 
 ```powershell
-$env:OPENCODE_SERVER_URL = 'http://win-opencode:28895'
-$env:OPENCODE_SERVER_PASSWORD = '<password printed by the helper>'
-.\gemma.ps1
+$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
+$MIRA_OPENCODE_SERVER_PASSWORD = $null
+$MIRA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
 ```
 
-Or put the same values in `service.json` (GEMMA checks
-`~/.local/state/opencode/service.json`, then `~/.config/opencode/service.json`):
+When the password is not configured, GEMMA fetches it from the password
+endpoint, which the runner publishes for the current run. Nothing has to be
+copied between runs.
 
-```json
-{
-  "url": "http://win-opencode:28895",
-  "password": "<password>"
-}
-```
+Overrides, highest priority first:
+
+1. `OPENCODE_SERVER_URL` / `OPENCODE_SERVER_PASSWORD` /
+   `OPENCODE_SERVER_PASSWORD_URL` environment variables
+2. `$MIRA_OPENCODE_SERVER_URL` / `$MIRA_OPENCODE_SERVER_PASSWORD` /
+   `$MIRA_OPENCODE_PASSWORD_URL`
+3. `service.json` (`~/.local/state/opencode/service.json`, then
+   `~/.config/opencode/service.json`)
+4. Automatic local port discovery
 
 Other keys in `service.json` (such as an `env` block with API keys) are ignored.
+When an explicit URL is configured, GEMMA never starts a local OpenCode server.
 
-Environment variables win over `service.json`, and `service.json` wins over
-automatic port discovery. When an explicit URL is configured, GEMMA never
-starts a local OpenCode server.
+## Reasoning effort
 
-Config defaults can also hold the endpoint:
+The free models expose named variants (`low`, `high`, `max`, ...) that set the
+upstream reasoning effort. GEMMA resolves `.effort` (or
+`$MIRA_OPENCODE_EFFORT`) and sends the closest variant the selected model has
+on the session's model reference:
 
-```powershell
-# config/Defaults.ps1
-$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
-$MIRA_OPENCODE_SERVER_PASSWORD = '<password>'
 ```
+.effort high   →  variant "high"
+.effort medium →  nearest available variant
+.effort none   →  no variant (model default)
+```
+
+Models without variants ignore the setting. Effort is not sent as a separate
+request field because the OpenCode API has no such field.
 
 ## Notes
 
@@ -76,6 +85,8 @@ $MIRA_OPENCODE_SERVER_PASSWORD = '<password>'
   computer name on the GEMMA machine. The full name
   (`win-opencode.<tailnet>.ts.net`) always works; the short name needs
   MagicDNS search.
+- The password endpoint is only as private as the tailnet: any device on it can
+  read the password. Restrict it with Tailscale ACLs if that matters.
 - Windows 7 has no `Get-NetTCPConnection`; GEMMA falls back to `netstat` when
   it has to discover a local server.
 - For `https://` endpoints GEMMA enables TLS 1.2, which Win7 PowerShell 5.1

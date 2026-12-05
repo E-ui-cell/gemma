@@ -72,12 +72,14 @@ $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
 # OpenCode free models, served by an OpenCode server. GEMMA reads the
 # temporary password from OpenCode's service.json automatically.
-$MIRA_OPENCODE_DEFAULT_MODEL = 'big-pickle'
-# Optional remote OpenCode server (for example over Tailscale). Leave $null to
-# use the local OpenCode service. Environment variables OPENCODE_SERVER_URL and
-# OPENCODE_SERVER_PASSWORD take precedence over these.
-$MIRA_OPENCODE_SERVER_URL = $null
+$MIRA_OPENCODE_DEFAULT_MODEL = 'subq-savant-1.4-free'
+# Remote OpenCode server (for example over Tailscale). Set the URL to use a
+# server on another machine; environment variables OPENCODE_SERVER_URL and
+# OPENCODE_SERVER_PASSWORD take precedence. The password can come from
+# $MIRA_OPENCODE_PASSWORD_URL, which a runner can publish per run.
+$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
 $MIRA_OPENCODE_SERVER_PASSWORD = $null
+$MIRA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.

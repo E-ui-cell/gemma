@@ -27,7 +27,7 @@ function Get-GemmaEffortResolution {
     }
 
     $value = $value.Trim().ToLowerInvariant()
-    $allowed = if ($Provider -eq 'openai') {
+    $allowed = if ($Provider -in @('openai','opencode')) {
         @('none','minimal','low','medium','high','xhigh','max')
     } elseif ($Provider -eq 'nvidia') {
         @('none','low','medium','high')
@@ -45,8 +45,10 @@ function Get-GemmaEffortResolution {
         # NVIDIA NIM uses OpenAI-compatible reasoning_effort on supported models.
         $parameter = 'reasoning_effort'
     } elseif ($Provider -eq 'opencode') {
-        # The local OpenCode /generate endpoint exposes no effort control.
-        $parameter = $null
+        # Free models expose named variants (for example low/high/max) that
+        # select the upstream reasoning effort; the variant is set on the
+        # session's model reference. Models without variants ignore it.
+        if ($value -ne 'none') { $parameter = 'model.variant' }
     } elseif ($Model -match '(?i)gemini[-.]?3') {
         $parameter = 'generationConfig.thinkingConfig.thinkingLevel'
     } elseif ($Model -match '(?i)gemini[-.]?2.5') {
