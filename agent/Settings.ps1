@@ -23,11 +23,13 @@ function Invoke-GemmaStreamingCommand {
     $value = $Argument.Trim().ToLowerInvariant()
     if (-not $value) {
         Write-Host "[Response streaming: $($script:StreamingMode.ToUpperInvariant())]" -ForegroundColor Cyan
-        Write-Host 'Usage: .streaming line | .streaming delta | .streaming off' -ForegroundColor DarkGray
+        Write-Host 'Usage: .streaming delta | .streaming line | .streaming off' -ForegroundColor DarkGray
+        Write-Host '  delta = real-time token/chunk streaming; line = buffer until newline' -ForegroundColor DarkGray
         return
     }
+    if ($value -eq 'on') { $value = 'delta' }
     if ($value -notin @('line','delta','off')) {
-        Write-Host 'Usage: .streaming line | .streaming delta | .streaming off' -ForegroundColor Yellow
+        Write-Host 'Usage: .streaming delta | .streaming line | .streaming off' -ForegroundColor Yellow
         return
     }
 

@@ -55,7 +55,7 @@ $MIRA_DEFAULT_GROUNDING = $true              # Global master switch for all Goog
 $MIRA_ENABLE_AGENTIC_WEB_SEARCH = $true       # Allow models to call web_search
 $MIRA_WEB_SEARCH_PROVIDER = 'auto'             # auto, tavily (keyless or TAVILY_API_KEY), google
 $MIRA_DEFAULT_VERBOSE = $false                # Show provider thought summaries only when enabled with .verbose
-$MIRA_DEFAULT_STREAMING_MODE = 'line'           # 'line', 'delta', or 'off'; line matches agy-open default
+$MIRA_DEFAULT_STREAMING_MODE = 'delta'          # 'delta', 'line', or 'off'; delta = real-time chunk streaming
 
 # OpenAI settings. Luna uses Responses API; other OpenAI models use Chat Completions.
 # Token limit maps to max_output_tokens (Responses) or max_completion_tokens (Chat Completions).
