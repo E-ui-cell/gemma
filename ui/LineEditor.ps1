@@ -80,17 +80,79 @@ function Get-GemHistorySearchPrompt {
     return $label + $displayTerm + ': '
 }
 
+function Write-GemmaStatusLite {
+    param(
+        [int]$Row,
+        [string]$PromptText = ''
+    )
+
+    if ($Row -lt 1) { return }
+    $width = [Math]::Max(40, ((Get-GemmaConsoleWidth) - 1))
+    $usable = [Math]::Max(1, $width - 1)
+    $mode = [string]$script:ExecutionPermission
+    $provider = [string]$script:Provider
+    $model = [string]$script:MODEL
+    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'provider' }
+    if ([string]::IsNullOrWhiteSpace($model)) { $model = 'model' }
+
+    $left = $mode
+    $right = $provider + '/' + $model
+    $turnStatus = $script:GemmaPromptStatus
+    if ($null -ne $turnStatus) {
+        $elapsed = [string]$turnStatus.ElapsedSeconds
+        if (-not [string]::IsNullOrWhiteSpace($elapsed)) { $left = $elapsed + 's  ' + $mode }
+        $upArrow = [string][char]0x2191
+        $downArrow = [string][char]0x2193
+        $right += '  ' + $upArrow + ' ' + [string]$turnStatus.PromptTokens + '  ' + $downArrow + ' ' + [string]$turnStatus.CompletionTokens
+    }
+
+    $rightStart = [Math]::Max(1, $usable - $right.Length)
+    if ($rightStart -lt ($left.Length + 1)) { $rightStart = $left.Length + 1 }
+    $line = $left.PadRight($rightStart) + $right
+    if ($line.Length -gt $usable) { $line = $line.Substring(0, $usable) }
+    $line = $line.PadRight($usable)
+
+    $oldForeground = [Console]::ForegroundColor
+    $oldCursorLeft = 0
+    $oldCursorTop = $Row
+    try { $oldCursorLeft = [Console]::CursorLeft; $oldCursorTop = [Console]::CursorTop } catch {}
+    try {
+        [Console]::SetCursorPosition(0, $Row - 1)
+        [Console]::ForegroundColor = [ConsoleColor]::DarkGray
+        [Console]::Write((' ' * $usable))
+        [Console]::SetCursorPosition(0, $Row - 1)
+        [Console]::Write($line)
+    } catch {
+    } finally {
+        try { [Console]::SetCursorPosition($oldCursorLeft, $oldCursorTop) } catch {}
+        [Console]::ForegroundColor = $oldForeground
+    }
+}
+
 function Read-GemLineConsole {
     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
 
     $b = ''; $c = 0; $promptText = Get-GemmaPromptText; $prompt = $promptText.Length
     $defaultPromptText = $promptText
-    $row = [Console]::CursorTop
+
+    $windowTop = [Console]::WindowTop
+    $windowHeight = [Console]::WindowHeight
+    if ($windowHeight -lt 4) { $windowHeight = 4 }
+    $row = [Math]::Max($windowTop + 1, $windowTop + $windowHeight - 1)
+    $usable = [Math]::Max(1, [Console]::WindowWidth - 1)
+    try {
+        [Console]::SetCursorPosition(0, $row - 1)
+        [Console]::Write((' ' * $usable))
+        [Console]::SetCursorPosition(0, $row)
+        [Console]::Write((' ' * $usable))
+        [Console]::SetCursorPosition(0, $row)
+    } catch {}
+
     [Console]::ForegroundColor = $script:GemmaTheme.AccentMuted
     [Console]::Write($promptText)
     [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
-    Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,((Get-GemmaConsoleWidth) - $prompt - 1)))
+    Write-GemmaStatusLite -Row $row -PromptText $promptText
     [Console]::SetCursorPosition($prompt,$row)
 
     $renderedRows = 1
@@ -164,12 +226,6 @@ function Read-GemLineConsole {
             }
         }
 
-        # Empty input shows a dim opencode-style placeholder.
-        if ([string]::IsNullOrEmpty([string]$new)) {
-            Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,$usable - $prompt))
-            [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
-        }
-
         $lineIndex = 0
         $column = 0
         if ($pos -gt 0) {
@@ -191,6 +247,8 @@ function Read-GemLineConsole {
         $cursorRow = [Math]::Min($row + $rowOffsets[$lineIndex] + $cursorRowOffset,[Console]::BufferHeight - 1)
         [Console]::SetCursorPosition([Math]::Min($cursorColumn,$usable - 1),$cursorRow)
         $renderedRows = [Math]::Max(1,$totalRows)
+        Write-GemmaStatusLite -Row $row -PromptText $promptText
+        [Console]::SetCursorPosition([Math]::Min($cursorColumn,$usable - 1),$cursorRow)
     }
     function Draw-GemCompletionMenu {
         if ($completionCandidates.Count -le 1 -or $completionVisibleRows -le 0) { return }
