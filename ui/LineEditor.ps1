@@ -103,7 +103,8 @@ function Write-GemmaStatusLite {
     }
 
     $promptWidth = 2
-    $statusWidth = [Math]::Max(1, $usable - $promptWidth)
+    $rightMargin = 2
+    $statusWidth = [Math]::Max(1, $usable - $promptWidth - $rightMargin)
     $rightStart = [Math]::Max($left.Length + 1, $statusWidth - $right.Length)
     $line = $left.PadRight($rightStart) + $right
     if ($line.Length -gt $statusWidth) { $line = $line.Substring(0, $statusWidth) }
