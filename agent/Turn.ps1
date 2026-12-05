@@ -1272,9 +1272,38 @@
                     }
                     throw "OpenAI request failed with all configured API keys. $lastFailure"
                 }
+                $sendPlainRequest = {
+                    param($uri, $bodyBytes, $headers, $name)
+                    if ($name -ne 'opencode') {
+                        return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 180 -ErrorAction Stop
+                    }
+                    # The OpenCode server sends application/json without a
+                    # charset, and Windows PowerShell 5.1 then decodes the body
+                    # as Latin-1, mangling UTF-8 text (for example Cyrillic).
+                    # Read the response explicitly as UTF-8.
+                    $webRequest = [System.Net.HttpWebRequest]::Create($uri)
+                    $webRequest.Method = 'POST'
+                    $webRequest.ContentType = 'application/json; charset=utf-8'
+                    $webRequest.Accept = 'application/json'
+                    $webRequest.Timeout = 180000
+                    $webRequest.ReadWriteTimeout = 180000
+                    foreach ($headerName in @($headers.Keys)) {
+                        if ([string]$headerName -ieq 'Content-Type') { continue }
+                        $webRequest.Headers[[string]$headerName] = [string]$headers[$headerName]
+                    }
+                    $requestStream = $webRequest.GetRequestStream()
+                    try { $requestStream.Write($bodyBytes, 0, $bodyBytes.Length) } finally { $requestStream.Dispose() }
+                    $webResponse = $webRequest.GetResponse()
+                    try {
+                        $responseStream = $webResponse.GetResponseStream()
+                        $responseReader = New-Object System.IO.StreamReader($responseStream, [System.Text.Encoding]::UTF8)
+                        try { $responseText = $responseReader.ReadToEnd() } finally { $responseReader.Dispose() }
+                    } finally { $webResponse.Close() }
+                    return ($responseText | ConvertFrom-Json)
+                }
                 for ($attempt = 0; $attempt -lt 4; $attempt++) {
                     $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
-                    try { return Invoke-RestMethod -Uri $u -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 180 -ErrorAction Stop }
+                    try { return (& $sendPlainRequest $u $b $h $providerName) }
                     catch {
                         $failure = $_; $response = $failure.Exception.Response; $status = 0; $retryAfter = 0
                         if ($null -ne $response) {
