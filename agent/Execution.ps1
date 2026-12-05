@@ -317,7 +317,7 @@ function Write-GemmaCommandResultPreview {
     $script:LastToolOutput = $text
     $script:LastToolOutputExpanded = $false
     $lines = @($text -split "`r?`n")
-    Write-Host ('    output · {0} line(s) · collapsed · /output to expand' -f $lines.Count) -ForegroundColor DarkGray
+    Write-Host ('    + output {0} line(s)  /output to expand' -f $lines.Count) -ForegroundColor DarkGray
 }
 
 function Invoke-GemmaOutputCommand {
@@ -332,7 +332,7 @@ function Invoke-GemmaOutputCommand {
 
     if (-not $script:LastToolOutputExpanded) {
         $lines = @([string]$script:LastToolOutput -split "`r?`n")
-        Write-Host ('    output · {0} line(s) · collapsed · /output to expand' -f $lines.Count) -ForegroundColor DarkGray
+        Write-Host ('    + output {0} line(s)  /output to expand' -f $lines.Count) -ForegroundColor DarkGray
         return
     }
     Write-Host '    output' -ForegroundColor DarkGray
