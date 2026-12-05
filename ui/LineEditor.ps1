@@ -546,7 +546,7 @@ function Read-GemLineConsole {
         }
 
         if ($ctrl -and $k.Key -eq [ConsoleKey]::O) {
-            Invoke-GemmaOutputCommand
+            Invoke-GemmaOutputCommand -Toggle
             Redraw $b $b $c
             continue
         }

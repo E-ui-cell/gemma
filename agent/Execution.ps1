@@ -321,13 +321,17 @@ function Write-GemmaCommandResultPreview {
 }
 
 function Invoke-GemmaOutputCommand {
-    param([switch]$Collapse)
+    param(
+        [switch]$Collapse,
+        [switch]$Toggle
+    )
 
     if ([string]::IsNullOrWhiteSpace([string]$script:LastToolOutput)) {
         Write-Host 'No command output to expand.' -ForegroundColor DarkGray
         return
     }
-    if ($Collapse) { $script:LastToolOutputExpanded = $false }
+    if ($Toggle) { $script:LastToolOutputExpanded = -not [bool]$script:LastToolOutputExpanded }
+    elseif ($Collapse) { $script:LastToolOutputExpanded = $false }
     else { $script:LastToolOutputExpanded = $true }
 
     if (-not $script:LastToolOutputExpanded) {
