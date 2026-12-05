@@ -219,6 +219,10 @@ function Read-GemLineConsole {
         $cursorRow = [Math]::Min($row + $rowOffsets[$lineIndex] + $cursorRowOffset,[Console]::BufferHeight - 1)
         [Console]::SetCursorPosition([Math]::Min($cursorColumn,$usable - 1),$cursorRow)
         $renderedRows = [Math]::Max(1,$totalRows)
+        if ([string]::IsNullOrEmpty([string]$new)) {
+            Write-GemmaStatusLite -Row $row
+            [Console]::SetCursorPosition([Math]::Min($cursorColumn,$usable - 1),$cursorRow)
+        }
     }
     function Draw-GemCompletionMenu {
         if ($completionCandidates.Count -le 1 -or $completionVisibleRows -le 0) { return }
