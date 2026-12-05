@@ -70,9 +70,14 @@ $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to
 $MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
 $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
-# OpenCode free models, served by the locally running OpenCode server. GEMMA
-# reads the temporary password from OpenCode's service.json automatically.
+# OpenCode free models, served by an OpenCode server. GEMMA reads the
+# temporary password from OpenCode's service.json automatically.
 $MIRA_OPENCODE_DEFAULT_MODEL = 'big-pickle'
+# Optional remote OpenCode server (for example over Tailscale). Leave $null to
+# use the local OpenCode service. Environment variables OPENCODE_SERVER_URL and
+# OPENCODE_SERVER_PASSWORD take precedence over these.
+$MIRA_OPENCODE_SERVER_URL = $null
+$MIRA_OPENCODE_SERVER_PASSWORD = $null
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.

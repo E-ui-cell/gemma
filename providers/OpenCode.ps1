@@ -47,6 +47,43 @@ function Get-GemmaOpenCodeAuthHeader {
     return 'Basic ' + $token
 }
 
+function Enable-GemmaOpenCodeTls12 {
+    # Windows PowerShell 5.1 on Windows 7 defaults to TLS 1.0. A Tailscale
+    # Serve endpoint (https://<machine>.<tailnet>.ts.net) needs TLS 1.2.
+    try {
+        $enabled = [Net.ServicePointManager]::SecurityProtocol
+        if (($enabled -band [Net.SecurityProtocolType]::Tls12) -eq 0) {
+            [Net.ServicePointManager]::SecurityProtocol = $enabled -bor [Net.SecurityProtocolType]::Tls12
+        }
+    } catch {}
+}
+
+function Get-GemmaOpenCodeEndpointOverrides {
+    # Explicit server location, highest priority. Environment variables win
+    # over the Defaults.ps1 settings so a machine can point at a remote server
+    # without editing files. The password may also come from service.json.
+    $url = ''
+    $password = ''
+    if (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SERVER_URL)) {
+        $url = [string]$env:OPENCODE_SERVER_URL
+    } elseif (-not [string]::IsNullOrWhiteSpace([string]$MIRA_OPENCODE_SERVER_URL)) {
+        $url = [string]$MIRA_OPENCODE_SERVER_URL
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$env:OPENCODE_SERVER_PASSWORD)) {
+        $password = [string]$env:OPENCODE_SERVER_PASSWORD
+    } elseif (-not [string]::IsNullOrWhiteSpace([string]$MIRA_OPENCODE_SERVER_PASSWORD)) {
+        $password = [string]$MIRA_OPENCODE_SERVER_PASSWORD
+    }
+    if ([string]::IsNullOrWhiteSpace($url) -and [string]::IsNullOrWhiteSpace($password)) { return $null }
+    return [pscustomobject]@{
+        Path = 'explicit endpoint'
+        Password = $password
+        Url = $url.Trim().TrimEnd('/')
+        ProcessId = 0
+        Explicit = $true
+    }
+}
+
 function Get-GemmaOpenCodeServiceFileCandidates {
     return @(
         (Join-Path $HOME '.local\state\opencode\service.json')
@@ -57,8 +94,10 @@ function Get-GemmaOpenCodeServiceFileCandidates {
 function Get-GemmaOpenCodeCredentialEntries {
     # Every service.json GEMMA knows about. Files may contain extra keys such
     # as an "env" block with provider API keys; only password/url/pid matter
-    # for authenticating to the local server.
+    # for authenticating to the server.
     $entries = New-Object 'System.Collections.Generic.List[object]'
+    $override = Get-GemmaOpenCodeEndpointOverrides
+    if ($null -ne $override) { [void]$entries.Add($override) }
     foreach ($path in @(Get-GemmaOpenCodeServiceFileCandidates)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
         try {
@@ -82,15 +121,11 @@ function Get-GemmaOpenCodeCredentialEntries {
     return @($entries.ToArray())
 }
 
-function Get-GemmaOpenCodeListeningUrls {
-    param([int[]]$ProcessIds = @())
-
-    # All loopback ports served by the hinted processes, then any other
-    # OpenCode process as a fallback when a service file is stale.
+function Get-GemmaOpenCodeListeningPorts {
+    param([int]$OwnerId = 0)
     $ports = New-Object 'System.Collections.Generic.List[int]'
-    $addOwnerPorts = {
-        param([int]$OwnerId)
-        if ($OwnerId -le 0) { return }
+    if ($OwnerId -le 0) { return @() }
+    if (Get-Command 'Get-NetTCPConnection' -ErrorAction SilentlyContinue) {
         try {
             foreach ($connection in @(Get-NetTCPConnection -State Listen -OwningProcess $OwnerId -ErrorAction SilentlyContinue)) {
                 if ($connection.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::1', '::') -and
@@ -99,11 +134,45 @@ function Get-GemmaOpenCodeListeningUrls {
                 }
             }
         } catch {}
+        return @($ports.ToArray())
+    }
+
+    # Windows 7 has no Get-NetTCPConnection; parse netstat instead.
+    try {
+        foreach ($line in @(& netstat -ano -p tcp 2>$null)) {
+            $parts = ([string]$line).Trim() -split '\s+'
+            if ($parts.Count -lt 5 -or $parts[0] -ne 'TCP' -or $parts[3] -ne 'LISTENING') { continue }
+            $netstatOwner = 0
+            if (-not [int]::TryParse($parts[4], [ref]$netstatOwner) -or $netstatOwner -ne $OwnerId) { continue }
+            $local = [string]$parts[1]
+            $port = 0
+            if ([int]::TryParse($local.Substring($local.LastIndexOf(':') + 1), [ref]$port) -and
+                -not $ports.Contains($port)) {
+                [void]$ports.Add($port)
+            }
+        }
+    } catch {}
+    return @($ports.ToArray())
+}
+
+function Get-GemmaOpenCodeListeningUrls {
+    param([int[]]$ProcessIds = @())
+
+    # All loopback ports served by the hinted processes, then any other
+    # OpenCode process as a fallback when a service file is stale.
+    $ports = New-Object 'System.Collections.Generic.List[int]'
+    $addOwnerPorts = {
+        param([int]$OwnerId)
+        foreach ($port in @(Get-GemmaOpenCodeListeningPorts -OwnerId $OwnerId)) {
+            if (-not $ports.Contains([int]$port)) { [void]$ports.Add([int]$port) }
+        }
     }
     foreach ($processId in @($ProcessIds)) { & $addOwnerPorts $processId }
-    try {
-        foreach ($process in @(Get-Process -Name 'opencode' -ErrorAction SilentlyContinue)) { & $addOwnerPorts ([int]$process.Id) }
-    } catch {}
+    if (Get-Command 'Get-NetTCPConnection' -ErrorAction SilentlyContinue) {
+        try {
+            foreach ($process in @(Get-Process -Name 'opencode' -ErrorAction SilentlyContinue)) { & $addOwnerPorts ([int]$process.Id) }
+        } catch {}
+    }
 
     return @($ports | ForEach-Object { 'http://127.0.0.1:' + $_ })
 }
@@ -133,6 +202,7 @@ function Test-GemmaOpenCodeEndpoint {
         [int]$TimeoutSec = 5
     )
     if ([string]::IsNullOrWhiteSpace($Url) -or [string]::IsNullOrWhiteSpace($Password)) { return $false }
+    if ($Url -match '^(?i)https://') { Enable-GemmaOpenCodeTls12 }
     try {
         $headers = @{ Authorization = (Get-GemmaOpenCodeAuthHeader -Password $Password) }
         $null = Invoke-RestMethod -Uri ($Url.TrimEnd('/') + '/openapi.json') -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
@@ -202,7 +272,9 @@ function Get-GemmaOpenCodeService {
     $passwords = New-Object 'System.Collections.Generic.List[string]'
     $urls = New-Object 'System.Collections.Generic.List[string]'
     $processIds = New-Object 'System.Collections.Generic.List[int]'
+    $explicitEntry = $null
     foreach ($entry in $entries) {
+        if ($entry.Explicit -and $null -eq $explicitEntry) { $explicitEntry = $entry }
         if (-not [string]::IsNullOrWhiteSpace($entry.Password) -and -not $passwords.Contains($entry.Password)) {
             [void]$passwords.Add($entry.Password)
         }
@@ -215,6 +287,17 @@ function Get-GemmaOpenCodeService {
     }
 
     if ($passwords.Count -eq 0) { return $null }
+
+    # An explicit endpoint (environment or Defaults) is authoritative: use
+    # only that URL and never fall back to a local server.
+    if ($null -ne $explicitEntry -and -not [string]::IsNullOrWhiteSpace($explicitEntry.Url)) {
+        foreach ($password in @($passwords.ToArray())) {
+            if (Test-GemmaOpenCodeEndpoint -Url $explicitEntry.Url -Password $password) {
+                return (New-GemmaOpenCodeService -Url $explicitEntry.Url -Password $password)
+            }
+        }
+        return $null
+    }
 
     # Cross-check every password against every URL from every service file.
     # A stale state file must not hide a valid password in the config file.
@@ -237,7 +320,7 @@ function Get-GemmaOpenCodeService {
         }
     }
 
-    if ($NoStart) { return $null }
+    if ($NoStart -or $null -ne $explicitEntry) { return $null }
 
     $started = Start-GemmaOpenCodeServer
     if ($null -ne $started) {
@@ -347,8 +430,13 @@ function New-GemmaOpenCodeRequest {
 
     $service = Get-GemmaOpenCodeService
     if ($null -eq $service) {
-        throw 'OpenCode is not available. Start OpenCode once so it writes its service credentials, then retry.'
+        $override = Get-GemmaOpenCodeEndpointOverrides
+        if ($null -ne $override -and -not [string]::IsNullOrWhiteSpace($override.Url)) {
+            throw ("OpenCode server at {0} is not reachable or rejected the password. Check OPENCODE_SERVER_URL/OPENCODE_SERVER_PASSWORD and the server's service.json password." -f $override.Url)
+        }
+        throw 'OpenCode is not available. Start OpenCode once so it writes its service credentials, or set OPENCODE_SERVER_URL and OPENCODE_SERVER_PASSWORD for a remote server.'
     }
+    if ($service.Url -match '^(?i)https://') { Enable-GemmaOpenCodeTls12 }
 
     $headers = @{
         Authorization = $service.Auth
