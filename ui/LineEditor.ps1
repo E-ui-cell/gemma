@@ -80,6 +80,40 @@ function Get-GemHistorySearchPrompt {
     return $label + $displayTerm + ': '
 }
 
+function Write-GemmaStatusLite {
+    param([int]$Row)
+
+    $width = [Math]::Max(40, ((Get-GemmaConsoleWidth) - 1))
+    $usable = [Math]::Max(1, $width - 1)
+    $mode = [string]$script:ExecutionPermission
+    $provider = [string]$script:Provider
+    $model = [string]$script:MODEL
+    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'provider' }
+    if ([string]::IsNullOrWhiteSpace($model)) { $model = 'model' }
+
+    $left = $mode
+    $right = $provider + '/' + $model
+    $turnStatus = $script:GemmaPromptStatus
+    if ($null -ne $turnStatus) {
+        $elapsed = [string]$turnStatus.ElapsedSeconds
+        if (-not [string]::IsNullOrWhiteSpace($elapsed)) { $left = $elapsed + 's  ' + $mode }
+        $upArrow = [string][char]0x2191
+        $downArrow = [string][char]0x2193
+        $right += '  ' + $upArrow + ' ' + [string]$turnStatus.PromptTokens + '  ' + $downArrow + ' ' + [string]$turnStatus.CompletionTokens
+    }
+
+    $promptWidth = 2
+    $rightStart = [Math]::Max($promptWidth + $left.Length + 1, $usable - $right.Length)
+    $line = $left.PadRight($rightStart) + $right
+    if ($line.Length -gt $usable) { $line = $line.Substring(0, $usable) }
+
+    try {
+        [Console]::SetCursorPosition($promptWidth, $Row)
+        [Console]::ForegroundColor = [ConsoleColor]::DarkGray
+        [Console]::Write($line)
+    } catch {}
+}
+
 function Read-GemLineConsole {
     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
@@ -90,7 +124,7 @@ function Read-GemLineConsole {
     [Console]::ForegroundColor = $script:GemmaTheme.AccentMuted
     [Console]::Write($promptText)
     [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
-    Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,((Get-GemmaConsoleWidth) - $prompt - 1)))
+    Write-GemmaStatusLite -Row $row
     [Console]::SetCursorPosition($prompt,$row)
 
     $renderedRows = 1
@@ -162,12 +196,6 @@ function Read-GemLineConsole {
                 $offset += $count
                 if ($offset -lt $value.Length) { ++$physicalRow }
             }
-        }
-
-        # Empty input shows a dim opencode-style placeholder.
-        if ([string]::IsNullOrEmpty([string]$new)) {
-            Write-GemmaPromptPlaceholder -Column $prompt -Row $row -MaxWidth ([Math]::Max(0,$usable - $prompt))
-            [Console]::ForegroundColor = $script:GemmaTheme.TextStrong
         }
 
         $lineIndex = 0

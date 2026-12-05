@@ -3,12 +3,6 @@ function Start-GemmaChatLoop {
 # ==============================================================================
 while ($true) {
     if ($script:OneShotCompleted) { break }
-    # OpenCode-style footer above each prompt. The home screen already shows
-    # the same information, so skip the first duplicate after a splash.
-    if (-not $script:OneShot) {
-        if ($script:GemmaSkipNextStatus) { $script:GemmaSkipNextStatus = $false }
-        else { Write-GemmaStatusLine }
-    }
     # Single owner of the interactive input buffer.
     if ($script:OneShot) { $firstLine = $Prompt; $Prompt = $null } else { $firstLine = Read-GemLineFallback }
     if ([string]::IsNullOrWhiteSpace($firstLine)) { continue }

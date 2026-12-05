@@ -993,7 +993,7 @@
                 HasOutput = $false
                 LastChar = [char]0
                 CommandMode = [bool]$script:CommandMode
-                ShowFrame = (-not $script:CommandMode -and -not $script:OneShot)
+                ShowFrame = $false
                 HeaderDrawn = $false
                 HeaderLeft = 0
                 HeaderTop = -1
@@ -1478,6 +1478,11 @@
 
             if ($turnStopwatch.IsRunning) { $turnStopwatch.Stop() }
             $elapsedSeconds = ([Math]::Round($turnStopwatch.Elapsed.TotalSeconds,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)
+            $script:GemmaPromptStatus = @{
+                ElapsedSeconds = $elapsedSeconds
+                PromptTokens = [int]$turnPromptTokens
+                CompletionTokens = [int]$turnCompletionTokens
+            }
             $frameBullet = [string][char]0x25CF
             $leftStatus = $frameBullet + ' gemma'
             $modelStatus = [string]$script:MODEL
@@ -1533,12 +1538,10 @@
                     Write-Host $webCitationText -ForegroundColor $script:GemmaTheme.AccentMuted
                 }
             } else {
-                Write-Host $topBoxLine -ForegroundColor $script:GemmaTheme.Muted
                 Write-Host $reply -ForegroundColor $script:GemmaTheme.Assistant
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
                     Write-Host $webCitationText -ForegroundColor $script:GemmaTheme.AccentMuted
                 }
-                Write-Host $bottomBoxLine -ForegroundColor $script:GemmaTheme.Muted
             }
             $modelTurn = @{ role = "model"; parts = @( @{ text = $reply } ) }
             if ($usingOpenAIResponses -and $null -ne $response.openaiOutputItems) {
