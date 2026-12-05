@@ -103,9 +103,10 @@ function Write-GemmaStatusLite {
     }
 
     $promptWidth = 2
-    $rightStart = [Math]::Max($promptWidth + $left.Length + 1, $usable - $right.Length)
+    $statusWidth = [Math]::Max(1, $usable - $promptWidth)
+    $rightStart = [Math]::Max($left.Length + 1, $statusWidth - $right.Length)
     $line = $left.PadRight($rightStart) + $right
-    if ($line.Length -gt $usable) { $line = $line.Substring(0, $usable) }
+    if ($line.Length -gt $statusWidth) { $line = $line.Substring(0, $statusWidth) }
 
     try {
         [Console]::SetCursorPosition($promptWidth, $Row)
