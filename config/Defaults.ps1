@@ -23,7 +23,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # ==============================================================================
 # Answer provider and model
 $MIRA_DEFAULT_PROVIDER = 'opencode'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
-$MIRA_DEFAULT_MODEL = 'subq-savant-1.4-free'
+$MIRA_DEFAULT_MODEL = 'big-pickle'
 $MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
 # Provider overrides ($null inherits the shared/default effort).
 $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high, xhigh, max
