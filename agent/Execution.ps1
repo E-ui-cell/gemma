@@ -314,17 +314,29 @@ function Write-GemmaCommandResultPreview {
     $text = ([string]$Output).TrimEnd()
     if ([string]::IsNullOrWhiteSpace($text)) { return }
 
+    $script:LastToolOutput = $text
+    $script:LastToolOutputExpanded = $false
     $lines = @($text -split "`r?`n")
-    $limit = [Math]::Min(20, $lines.Count)
+    Write-Host ('    output · {0} line(s) · collapsed · /output to expand' -f $lines.Count) -ForegroundColor DarkGray
+}
+
+function Invoke-GemmaOutputCommand {
+    param([switch]$Collapse)
+
+    if ([string]::IsNullOrWhiteSpace([string]$script:LastToolOutput)) {
+        Write-Host 'No command output to expand.' -ForegroundColor DarkGray
+        return
+    }
+    if ($Collapse) { $script:LastToolOutputExpanded = $false }
+    else { $script:LastToolOutputExpanded = $true }
+
+    if (-not $script:LastToolOutputExpanded) {
+        $lines = @([string]$script:LastToolOutput -split "`r?`n")
+        Write-Host ('    output · {0} line(s) · collapsed · /output to expand' -f $lines.Count) -ForegroundColor DarkGray
+        return
+    }
     Write-Host '    output' -ForegroundColor DarkGray
-    for ($i = 0; $i -lt $limit; $i++) {
-        $line = [string]$lines[$i]
-        if ($line.Length -gt 180) { $line = $line.Substring(0, 180) + '...' }
-        Write-Host ('    ' + $line) -ForegroundColor DarkGray
-    }
-    if ($lines.Count -gt $limit) {
-        Write-Host ('    ... {0} more line(s)' -f ($lines.Count - $limit)) -ForegroundColor DarkGray
-    }
+    Write-Host ([string]$script:LastToolOutput)
 }
 
 function Get-GemmaLiveLineWidth {

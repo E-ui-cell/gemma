@@ -85,6 +85,12 @@ while ($true) {
         continue
     }
 
+    if ($trimmedInput -ieq '.output' -or $trimmedInput.StartsWith('.output ', [StringComparison]::OrdinalIgnoreCase)) {
+        $outputArgument = if ($trimmedInput.Length -gt '.output'.Length) { $trimmedInput.Substring('.output'.Length).Trim().ToLowerInvariant() } else { '' }
+        Invoke-GemmaOutputCommand -Collapse:($outputArgument -eq 'collapse' -or $outputArgument -eq 'collapsed')
+        continue
+    }
+
     if ($trimmedInput -ieq '.usage') {
         Invoke-GemmaUsageCommand
         continue

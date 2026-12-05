@@ -36,7 +36,7 @@ $script:MiraInputHistory = [System.Collections.Generic.List[string]]::new()
 $script:MiraHistoryIndex = -1
 $script:MiraHistoryDraft = ''
 $script:MiraHistoryMax = $MIRA_MAX_HISTORY
-$script:GemCommands = @('.help','.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.shot','.model','.agent','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.replay')
+$script:GemCommands = @('.help','.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.shot','.model','.agent','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.output','.replay')
 
 . (Join-Path $PSScriptRoot 'ui\LineEditor.ps1')
 
