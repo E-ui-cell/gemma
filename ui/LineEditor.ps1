@@ -545,6 +545,12 @@ function Read-GemLineConsole {
             continue
         }
 
+        if ($ctrl -and $k.Key -eq [ConsoleKey]::O) {
+            Invoke-GemmaOutputCommand
+            Redraw $b $b $c
+            continue
+        }
+
         # Ctrl+P/N are explicit previous/next history shortcuts.
         if ($ctrl -and ($k.Key -eq [ConsoleKey]::P -or $k.Key -eq [ConsoleKey]::N)) {
             if ($k.Key -eq [ConsoleKey]::P) {
