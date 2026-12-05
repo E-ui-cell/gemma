@@ -1090,12 +1090,6 @@
                     }
                 }
 
-                if (-not $streamDisplayState.HasOutput) {
-                    $frame = $frames[$i % $frames.Length]
-                    $elapsed = [int]$sw.ElapsedMilliseconds
-                    Write-Host "`r$frame  $([math]::Round($elapsed/1000, 1))s " -NoNewline -ForegroundColor DarkGray
-                    $i++
-                }
                 if ($streamDisplayState.HasOutput) { Start-Sleep -Milliseconds 25 }
                 else { Start-Sleep -Milliseconds $MIRA_SPINNER_INTERVAL_MS }
             }
