@@ -14,15 +14,23 @@
 param(
     [string]$BindAddress = '',
     [int]$Port = 28895,
-    [string]$OpenCodePath = ''
+    [string]$OpenCodePath = '',
+    [string]$ClientHost = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
-function Get-TailscaleAddress {
+function Get-TailscaleCommand {
     $command = Get-Command 'tailscale' -ErrorAction SilentlyContinue
-    $exe = if ($command) { $command.Source } else { 'C:\Program Files\Tailscale\tailscale.exe' }
-    if (-not (Test-Path -LiteralPath $exe)) { return '' }
+    if ($command) { return $command.Source }
+    $fallback = 'C:\Program Files\Tailscale\tailscale.exe'
+    if (Test-Path -LiteralPath $fallback) { return $fallback }
+    return ''
+}
+
+function Get-TailscaleAddress {
+    $exe = Get-TailscaleCommand
+    if (-not $exe) { return '' }
     try {
         $address = [string](& $exe ip -4 2>$null | Select-Object -First 1)
         return $address.Trim()
@@ -31,11 +39,29 @@ function Get-TailscaleAddress {
     }
 }
 
+function Get-TailscaleDnsName {
+    $exe = Get-TailscaleCommand
+    if (-not $exe) { return '' }
+    try {
+        $status = (& $exe status --json 2>$null | Out-String) | ConvertFrom-Json -ErrorAction Stop
+        $name = [string]$status.Self.DNSName
+        return $name.Trim().TrimEnd('.')
+    } catch {
+        return ''
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($BindAddress)) {
     $BindAddress = Get-TailscaleAddress
     if ([string]::IsNullOrWhiteSpace($BindAddress)) {
-        throw 'No Tailscale address found. Pass -BindAddress with the address the other machine can reach.'
+        throw 'No Tailscale address found. Pass -BindAddress with the address to listen on.'
     }
+}
+
+# The client connects by computer name (Tailscale MagicDNS), not by IP.
+if ([string]::IsNullOrWhiteSpace($ClientHost)) {
+    $ClientHost = Get-TailscaleDnsName
+    if ([string]::IsNullOrWhiteSpace($ClientHost)) { $ClientHost = $BindAddress }
 }
 
 $openCodeCommand = $null
@@ -46,6 +72,7 @@ if ([string]::IsNullOrWhiteSpace($OpenCodePath)) {
 }
 
 $baseUrl = 'http://{0}:{1}' -f $BindAddress, $Port
+$clientUrl = 'http://{0}:{1}' -f $ClientHost, $Port
 $alreadyListening = $false
 try {
     $listener = New-Object System.Net.Sockets.TcpClient
@@ -88,14 +115,15 @@ if ([string]::IsNullOrWhiteSpace($password)) {
 
 Write-Host ''
 Write-Host 'OpenCode server ready' -ForegroundColor Green
-Write-Host ("  URL:      {0}" -f $baseUrl)
+Write-Host ("  Listening: {0}" -f $baseUrl)
+Write-Host ("  Client URL: {0}  (computer name)" -f $clientUrl)
 Write-Host ("  Password: {0}" -f $password)
 Write-Host ("  PID:      {0}" -f $serverProcess.Id)
 Write-Host ("  Log:      {0}" -f $logPath)
 Write-Host ''
 Write-Host 'On the GEMMA machine, use one of these:' -ForegroundColor Cyan
-Write-Host ("  `$env:OPENCODE_SERVER_URL = '{0}'" -f $baseUrl)
+Write-Host ("  `$env:OPENCODE_SERVER_URL = '{0}'" -f $clientUrl)
 Write-Host ("  `$env:OPENCODE_SERVER_PASSWORD = '{0}'" -f $password)
 Write-Host ''
 Write-Host 'Or write this service.json next to GEMMA:' -ForegroundColor Cyan
-Write-Host ((@{ url = $baseUrl; password = $password } | ConvertTo-Json) -replace "`n", "`n  ")
+Write-Host ((@{ url = $clientUrl; password = $password } | ConvertTo-Json) -replace "`n", "`n  ")
