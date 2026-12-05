@@ -40,6 +40,7 @@
 
         $usingOpenAI = ($script:Provider -eq 'openai')
         $usingNvidia = ($script:Provider -eq 'nvidia')
+        $usingOpenCode = ($script:Provider -eq 'opencode')
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
@@ -47,13 +48,16 @@
             $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingNvidia) {
             $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
+        } elseif ($usingOpenCode) {
+            # Built separately below: the local server expects a single prompt.
+            $payloadObj = $null
         } else {
             $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
         $streamNvidia = ($usingNvidia -and $streamMode -ne 'off')
-        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and $streamMode -ne 'off')
+        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and (-not $usingOpenCode) -and $streamMode -ne 'off')
         $streamingActive = ($streamOpenAIResponses -or $streamGoogle -or $streamNvidia)
         if ($streamOpenAIResponses -or $streamNvidia) {
             # SSE streaming (OpenAI Responses for Luna, OpenAI-compatible chat completions for NVIDIA).
@@ -99,6 +103,18 @@
             $url = 'https://integrate.api.nvidia.com/v1/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'nvidia'
+        } elseif ($usingOpenCode) {
+            # The local OpenCode server holds the temporary free-model
+            # credential. A session is created up front so the generic
+            # non-streaming request path can post the prompt to /generate.
+            $requestApiKeys = @('local')
+            $requestKeyIndex = 0
+            $opencodePrompt = Build-GemmaOpenCodePrompt -SystemInstruction $SystemInstruction -Contents $Contents
+            $opencodeRequest = New-GemmaOpenCodeRequest -Prompt $opencodePrompt -Model ([string]$script:MODEL)
+            $jsonPayload = [string]$opencodeRequest.Body
+            $url = [string]$opencodeRequest.Url
+            $requestHeaders = $opencodeRequest.Headers
+            $requestProviderName = 'opencode'
         } else {
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
@@ -145,14 +161,17 @@
             }
 
             $canReadConsoleKeys = $false
+            $canAnimateOutput = $false
             try {
                 $canReadConsoleKeys = -not [Console]::IsInputRedirected
+                $canAnimateOutput = -not [Console]::IsOutputRedirected
                 if ($canReadConsoleKeys) {
                     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
                     [Console]::TreatControlCAsInput = $true
                 }
             } catch {
                 $canReadConsoleKeys = $false
+                $canAnimateOutput = $false
                 $oldTreatControlCAsInput = $null
             }
 
@@ -1380,6 +1399,12 @@
                     }
                 }
 
+                if (-not $streamDisplayState.HasOutput -and $canAnimateOutput) {
+                    $frame = $frames[$i % $frames.Length]
+                    $elapsed = [int]$sw.ElapsedMilliseconds
+                    Write-Host "`r$frame  $([math]::Round($elapsed/1000, 1))s " -NoNewline -ForegroundColor DarkGray
+                    $i++
+                }
                 if ($streamDisplayState.HasOutput) { Start-Sleep -Milliseconds 25 }
                 else { Start-Sleep -Milliseconds $MIRA_SPINNER_INTERVAL_MS }
             }
@@ -1494,7 +1519,7 @@
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } elseif ($usingOpenCode) { 'OpenCode' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1602,6 +1627,10 @@
                 $requestStats.LastKeyIndex = $usedKeyIndex
                 $requestStats.KeyCount = $requestApiKeys.Count
                 $response = ConvertFrom-GemmaNvidiaChatResponse -Response $response
+            } elseif ($usingOpenCode) {
+                $requestStats.LastKeyIndex = 0
+                $requestStats.KeyCount = 1
+                $response = ConvertFrom-GemmaOpenCodeResponse -Response $response
             } elseif ($requestProviderName -eq 'gemini') {
                 $usedKeyIndex = $requestKeyIndex
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }

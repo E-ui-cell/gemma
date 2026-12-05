@@ -1,0 +1,420 @@
+# WINDOWS POWERSHELL 5.1
+# OpenCode provider: uses the locally running OpenCode server's temporary
+# credentials (service.json) and its free model catalogue.
+#
+# The free-model upstream only accepts requests made by the OpenCode runtime
+# itself, so GEMMA cannot call it directly. Instead it talks to the local
+# OpenCode server over authenticated loopback HTTP:
+#
+#   GET  /api/model                       -> free model catalogue
+#   POST /api/session                    -> create a session bound to a model
+#   POST /api/session/{id}/generate      -> complete one text reply
+#
+# /generate is stateless and text-only (no tool calls and no token streaming),
+# so this provider flattens the GEMMA system prompt and conversation history
+# into one prompt and returns a complete answer. Tools remain available to the
+# other providers but are not offered while OpenCode is active.
+
+if ($null -eq $script:GemmaOpenCodeServiceCache) { $script:GemmaOpenCodeServiceCache = $null }
+
+# Last-resort catalogue used when the local server is not reachable. These are
+# the free models advertised by the OpenCode provider.
+$script:GemmaOpenCodeFallbackModels = @(
+    'big-pickle'
+    'deepseek-v4.1-flash-free'
+    'flint-40b-free'
+    'hy4-flash-free'
+    'iceman-free'
+    'mimo-v2.6-flash-free'
+    'nemotron-3.5-lightning-free'
+    'nemotron-3.5-super-vl-free'
+    'seaglass-alpha-free'
+    'subq-savant-1.4-free'
+    'tidepool-alpha-free'
+    'tinsel-alpha-free'
+)
+
+function Get-GemmaOpenCodeDefaultModel {
+    if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_OPENCODE_DEFAULT_MODEL)) {
+        return [string]$MIRA_OPENCODE_DEFAULT_MODEL
+    }
+    return 'big-pickle'
+}
+
+function Get-GemmaOpenCodeAuthHeader {
+    param([Parameter(Mandatory = $true)][string]$Password)
+    $token = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('opencode:' + $Password))
+    return 'Basic ' + $token
+}
+
+function Get-GemmaOpenCodeServiceFileCandidates {
+    return @(
+        (Join-Path $HOME '.local\state\opencode\service.json')
+        (Join-Path $HOME '.config\opencode\service.json')
+    )
+}
+
+function Get-GemmaOpenCodeCredentialEntries {
+    # Every service.json GEMMA knows about. Files may contain extra keys such
+    # as an "env" block with provider API keys; only password/url/pid matter
+    # for authenticating to the local server.
+    $entries = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($path in @(Get-GemmaOpenCodeServiceFileCandidates)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try {
+            $info = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            continue
+        }
+        $password = ''
+        if ($null -ne $info.password) { $password = [string]$info.password }
+        $url = ''
+        if ($null -ne $info.url) { $url = ([string]$info.url).Trim().TrimEnd('/') }
+        $processId = 0
+        if ($null -ne $info.pid) { try { $processId = [int]$info.pid } catch {} }
+        [void]$entries.Add([pscustomobject]@{
+            Path = $path
+            Password = $password
+            Url = $url
+            ProcessId = $processId
+        })
+    }
+    return @($entries.ToArray())
+}
+
+function Get-GemmaOpenCodeListeningUrls {
+    param([int[]]$ProcessIds = @())
+
+    # All loopback ports served by the hinted processes, then any other
+    # OpenCode process as a fallback when a service file is stale.
+    $ports = New-Object 'System.Collections.Generic.List[int]'
+    $addOwnerPorts = {
+        param([int]$OwnerId)
+        if ($OwnerId -le 0) { return }
+        try {
+            foreach ($connection in @(Get-NetTCPConnection -State Listen -OwningProcess $OwnerId -ErrorAction SilentlyContinue)) {
+                if ($connection.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::1', '::') -and
+                    -not $ports.Contains([int]$connection.LocalPort)) {
+                    [void]$ports.Add([int]$connection.LocalPort)
+                }
+            }
+        } catch {}
+    }
+    foreach ($processId in @($ProcessIds)) { & $addOwnerPorts $processId }
+    try {
+        foreach ($process in @(Get-Process -Name 'opencode' -ErrorAction SilentlyContinue)) { & $addOwnerPorts ([int]$process.Id) }
+    } catch {}
+
+    return @($ports | ForEach-Object { 'http://127.0.0.1:' + $_ })
+}
+
+function New-GemmaOpenCodeService {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Password,
+        [int]$ProcessId = 0,
+        [bool]$Started = $false
+    )
+    $service = [pscustomobject]@{
+        Url = $Url.TrimEnd('/')
+        Password = $Password
+        Auth = (Get-GemmaOpenCodeAuthHeader -Password $Password)
+        ProcessId = $ProcessId
+        Started = $Started
+    }
+    $script:GemmaOpenCodeServiceCache = $service
+    return $service
+}
+
+function Test-GemmaOpenCodeEndpoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Password,
+        [int]$TimeoutSec = 5
+    )
+    if ([string]::IsNullOrWhiteSpace($Url) -or [string]::IsNullOrWhiteSpace($Password)) { return $false }
+    try {
+        $headers = @{ Authorization = (Get-GemmaOpenCodeAuthHeader -Password $Password) }
+        $null = Invoke-RestMethod -Uri ($Url.TrimEnd('/') + '/openapi.json') -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Start-GemmaOpenCodeServer {
+    $command = Get-Command 'opencode' -ErrorAction SilentlyContinue
+    if ($null -eq $command) { return $null }
+
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    try {
+        $listener.Start()
+        $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    } finally {
+        try { $listener.Stop() } catch {}
+    }
+
+    $logPath = Join-Path $env:TEMP ('gemma-opencode-server-' + [guid]::NewGuid().ToString('N') + '.log')
+    $errorPath = $logPath + '.err'
+    $serverArguments = @('serve', '--port', [string]$port, '--hostname', '127.0.0.1', '--print-logs')
+    try {
+        if ($command.CommandType -eq 'ExternalScript') {
+            $shellPath = (Get-Process -Id $PID).Path
+            $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $command.Source) + $serverArguments
+            $process = Start-Process -FilePath $shellPath -ArgumentList $arguments -RedirectStandardOutput $logPath -RedirectStandardError $errorPath -PassThru -WindowStyle Hidden
+        } else {
+            $process = Start-Process -FilePath $command.Source -ArgumentList $serverArguments -RedirectStandardOutput $logPath -RedirectStandardError $errorPath -PassThru -WindowStyle Hidden
+        }
+    } catch {
+        return $null
+    }
+
+    $password = ''
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        if (Test-Path -LiteralPath $logPath) {
+            try { $logText = Get-Content -LiteralPath $logPath -Raw -ErrorAction Stop } catch { $logText = '' }
+            $match = [regex]::Match([string]$logText, 'server password (\S+)')
+            if ($match.Success) { $password = $match.Groups[1].Value; break }
+        }
+        try { $process.Refresh(); if ($process.HasExited) { break } } catch { break }
+    }
+    if ([string]::IsNullOrWhiteSpace($password)) { return $null }
+
+    return [pscustomobject]@{
+        Url = 'http://127.0.0.1:' + $port
+        Password = $password
+        Auth = (Get-GemmaOpenCodeAuthHeader -Password $password)
+        ProcessId = [int]$process.Id
+        Started = $true
+    }
+}
+
+function Get-GemmaOpenCodeService {
+    param([switch]$NoStart, [switch]$Refresh)
+
+    if (-not $Refresh -and $null -ne $script:GemmaOpenCodeServiceCache) {
+        return $script:GemmaOpenCodeServiceCache
+    }
+
+    $entries = @(Get-GemmaOpenCodeCredentialEntries)
+    $passwords = New-Object 'System.Collections.Generic.List[string]'
+    $urls = New-Object 'System.Collections.Generic.List[string]'
+    $processIds = New-Object 'System.Collections.Generic.List[int]'
+    foreach ($entry in $entries) {
+        if (-not [string]::IsNullOrWhiteSpace($entry.Password) -and -not $passwords.Contains($entry.Password)) {
+            [void]$passwords.Add($entry.Password)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($entry.Url) -and -not $urls.Contains($entry.Url)) {
+            [void]$urls.Add($entry.Url)
+        }
+        if ($entry.ProcessId -gt 0 -and -not $processIds.Contains($entry.ProcessId)) {
+            [void]$processIds.Add($entry.ProcessId)
+        }
+    }
+
+    if ($passwords.Count -eq 0) { return $null }
+
+    # Cross-check every password against every URL from every service file.
+    # A stale state file must not hide a valid password in the config file.
+    foreach ($url in @($urls.ToArray())) {
+        foreach ($password in @($passwords.ToArray())) {
+            if (Test-GemmaOpenCodeEndpoint -Url $url -Password $password) {
+                return (New-GemmaOpenCodeService -Url $url -Password $password -ProcessId $(if ($processIds.Count -gt 0) { $processIds[0] } else { 0 }))
+            }
+        }
+    }
+
+    # Fall back to ports owned by the hinted process or any other OpenCode
+    # process, trying each known password.
+    foreach ($url in @(Get-GemmaOpenCodeListeningUrls -ProcessIds @($processIds.ToArray()))) {
+        if ($urls.Contains($url)) { continue }
+        foreach ($password in @($passwords.ToArray())) {
+            if (Test-GemmaOpenCodeEndpoint -Url $url -Password $password) {
+                return (New-GemmaOpenCodeService -Url $url -Password $password -ProcessId $(if ($processIds.Count -gt 0) { $processIds[0] } else { 0 }))
+            }
+        }
+    }
+
+    if ($NoStart) { return $null }
+
+    $started = Start-GemmaOpenCodeServer
+    if ($null -ne $started) {
+        $script:GemmaOpenCodeServiceCache = $started
+        return $started
+    }
+    return $null
+}
+
+function Get-GemmaOpenCodeModels {
+    param([switch]$Refresh)
+
+    $ids = New-Object 'System.Collections.Generic.List[string]'
+    $service = Get-GemmaOpenCodeService -NoStart
+    if ($null -ne $service) {
+        try {
+            $response = Invoke-RestMethod -Uri ($service.Url + '/api/model') -Headers @{ Authorization = $service.Auth } -TimeoutSec 15 -ErrorAction Stop
+            foreach ($item in @($response.data)) {
+                if ($null -eq $item) { continue }
+                if ([string]$item.providerID -ne 'opencode') { continue }
+                if ($item.enabled -eq $false) { continue }
+                $isFree = $true
+                try {
+                    $cost = @($item.cost)
+                    if ($cost.Count -gt 0 -and $null -ne $cost[0] -and $null -ne $cost[0].input) {
+                        if (([double]$cost[0].input) -gt 0) { $isFree = $false }
+                    }
+                } catch {}
+                if (-not $isFree) { continue }
+                $id = ([string]$item.id).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($id) -and -not $ids.Contains($id)) { [void]$ids.Add($id) }
+            }
+        } catch {}
+    }
+
+    if ($ids.Count -eq 0) {
+        foreach ($id in @($script:GemmaOpenCodeFallbackModels)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$id) -and -not $ids.Contains([string]$id)) {
+                [void]$ids.Add([string]$id)
+            }
+        }
+    }
+
+    $models = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($id in @($ids.ToArray() | Sort-Object)) {
+        [void]$models.Add([pscustomobject]@{
+            name = [string]$id
+            displayName = [string]$id
+            supportedGenerationMethods = @('generateContent')
+        })
+    }
+    return @($models.ToArray())
+}
+
+function Build-GemmaOpenCodePrompt {
+    param(
+        [object]$SystemInstruction,
+        [System.Collections.IList]$Contents
+    )
+
+    # Reuse the OpenAI message normalizer so GEMMA's conversation shape is
+    # flattened exactly once, including any tool history left over from a
+    # previous provider.
+    $messages = ConvertTo-GemmaOpenAIMessages -SystemInstruction $SystemInstruction -Contents $Contents
+
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.AppendLine('Continue the conversation below. Reply only as the assistant to the final user message. Do not repeat the transcript.')
+    [void]$builder.AppendLine()
+    foreach ($message in $messages) {
+        if ($null -eq $message) { continue }
+        $role = [string]$message.role
+        $content = $message.content
+        if ($null -eq $content) { $content = '' }
+        if ($content -isnot [string]) {
+            $textParts = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($part in @($content)) {
+                if ($null -eq $part) { continue }
+                # ConvertTo-GemmaOpenAIMessages returns content as an array of
+                # plain strings; other providers may return typed parts.
+                if ($part -is [string]) { [void]$textParts.Add($part) }
+                elseif ($null -ne $part.text) { [void]$textParts.Add([string]$part.text) }
+                elseif ($null -ne $part.image_url) { [void]$textParts.Add('[image omitted]') }
+                else { [void]$textParts.Add([string]$part) }
+            }
+            $content = ($textParts.ToArray() -join [Environment]::NewLine)
+        }
+
+        $label = switch ($role) {
+            'system' { 'System' }
+            'assistant' { 'Assistant' }
+            'tool' { 'Tool' }
+            default { 'User' }
+        }
+        [void]$builder.AppendLine('[' + $label + ']')
+        [void]$builder.AppendLine([string]$content)
+        [void]$builder.AppendLine()
+    }
+
+    return $builder.ToString().Trim()
+}
+
+function New-GemmaOpenCodeRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Prompt,
+        [Parameter(Mandatory = $true)][string]$Model
+    )
+
+    $service = Get-GemmaOpenCodeService
+    if ($null -eq $service) {
+        throw 'OpenCode is not available. Start OpenCode once so it writes its service credentials, then retry.'
+    }
+
+    $headers = @{
+        Authorization = $service.Auth
+        'Content-Type' = 'application/json'
+    }
+    $sessionBody = @{
+        title = 'GEMMA'
+        model = @{
+            id = [string]$Model
+            providerID = 'opencode'
+        }
+    } | ConvertTo-Json -Depth 6
+
+    $session = Invoke-RestMethod -Uri ($service.Url + '/api/session') -Method Post -Headers $headers -Body $sessionBody -TimeoutSec 30 -ErrorAction Stop
+    $sessionId = [string]$session.data.id
+    if ([string]::IsNullOrWhiteSpace($sessionId)) {
+        throw 'OpenCode did not return a session ID.'
+    }
+
+    $body = @{ prompt = [string]$Prompt } | ConvertTo-Json -Depth 4
+    return [pscustomobject]@{
+        Url = $service.Url + '/api/session/' + $sessionId + '/generate'
+        Headers = @{ Authorization = $service.Auth }
+        Body = $body
+        SessionId = $sessionId
+        Service = $service
+    }
+}
+
+function ConvertFrom-GemmaOpenCodeResponse {
+    param([Parameter(Mandatory = $true)]$Response)
+
+    if ($null -eq $Response.data) {
+        $detail = ''
+        if ($null -ne $Response.message) { $detail = [string]$Response.message }
+        elseif ($null -ne $Response.error -and $null -ne $Response.error.message) { $detail = [string]$Response.error.message }
+        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'No response data returned.' }
+        throw ('OpenCode generation failed. ' + $detail)
+    }
+
+    $text = [string]$Response.data.text
+    if ([string]::IsNullOrWhiteSpace($text)) { $text = '' }
+
+    $inputTokens = 0
+    $outputTokens = 0
+    $tokens = $Response.data.tokens
+    if ($null -ne $tokens) {
+        try { if ($null -ne $tokens.input) { $inputTokens = [int]$tokens.input } } catch {}
+        try { if ($null -ne $tokens.output) { $outputTokens = [int]$tokens.output } } catch {}
+    }
+
+    return [pscustomobject]@{
+        candidates = @([pscustomobject]@{
+            content = [pscustomobject]@{
+                role = 'model'
+                parts = @([pscustomobject]@{ text = $text })
+            }
+            finishReason = 'STOP'
+        })
+        usageMetadata = [pscustomobject]@{
+            promptTokenCount = $inputTokens
+            candidatesTokenCount = $outputTokens
+        }
+        opencode = [pscustomobject]@{
+            cost = $Response.data.cost
+            tokens = $tokens
+        }
+    }
+}

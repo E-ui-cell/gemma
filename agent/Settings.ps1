@@ -205,7 +205,7 @@ function Invoke-GemmaAgentCommand {
 
 function Add-GemmaUsageRecord {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider,
+        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider,
         [Parameter(Mandatory=$true)][string]$Model,
         [bool]$Succeeded = $true,
         [int]$InputTokens = 0,
@@ -340,6 +340,7 @@ function Invoke-GemmaUsageCommand {
         'gemini' { 'Google AI Studio API' }
         'antigravity' { 'Antigravity' }
         'nvidia' { 'NVIDIA NIM' }
+        'opencode' { 'OpenCode (free models)' }
         default { if ($activeProvider) { $activeProvider } else { 'Unknown provider' } }
     }
 
@@ -444,6 +445,20 @@ function Invoke-GemmaUsageCommand {
                 }
             } catch {
                 Write-Host 'Antigravity OAuth: could not inspect local token status.' -ForegroundColor Yellow
+            }
+        }
+        'opencode' {
+            try {
+                $service = Get-GemmaOpenCodeService -NoStart
+                if ($null -ne $service) {
+                    Write-Host ("OpenCode service: {0} (temporary credentials loaded from service.json)" -f $service.Url) -ForegroundColor DarkGray
+                } else {
+                    Write-Host 'OpenCode service: not running; it will be started automatically on the next request.' -ForegroundColor Yellow
+                }
+                $opencodeModels = @(Get-GemmaOpenCodeModels)
+                Write-Host ("OpenCode free models: {0} available" -f $opencodeModels.Count) -ForegroundColor DarkGray
+            } catch {
+                Write-Host ('OpenCode service: could not inspect (' + $_.Exception.Message + ')') -ForegroundColor Yellow
             }
         }
         default {

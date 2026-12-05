@@ -22,8 +22,8 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # USER CONFIGURATION — all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
-$MIRA_DEFAULT_PROVIDER = 'antigravity'       # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
-$MIRA_DEFAULT_MODEL = 'gemini-3.1-flash-lite'
+$MIRA_DEFAULT_PROVIDER = 'opencode'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
+$MIRA_DEFAULT_MODEL = 'subq-savant-1.4-free'
 $MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
 # Provider overrides ($null inherits the shared/default effort).
 $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high, xhigh, max
@@ -31,6 +31,7 @@ $MIRA_OPENAI_LUNA_EFFORT = $null            # Optional model-specific override; 
 $MIRA_GEMINI_EFFORT = $null                  # low, medium, high
 $MIRA_ANTIGRAVITY_EFFORT = $null             # low, medium, high
 $MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA NIM reasoning_effort)
+$MIRA_OPENCODE_EFFORT = $null                # accepted for consistency; OpenCode free models expose no effort control
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
@@ -69,6 +70,9 @@ $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to
 $MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
 $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
+# OpenCode free models, served by the locally running OpenCode server. GEMMA
+# reads the temporary password from OpenCode's service.json automatically.
+$MIRA_OPENCODE_DEFAULT_MODEL = 'big-pickle'
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.
@@ -167,7 +171,8 @@ $script:MiraUsageStats = @{
     OpenAIRateLimits = @{}
 }
 
-if ($script:GeminiApiKeys.Count -eq 0 -and
+if ($MIRA_DEFAULT_PROVIDER -in @('gemini','antigravity') -and
+    $script:GeminiApiKeys.Count -eq 0 -and
     -not (Test-Path -LiteralPath (Join-Path (Join-Path $HOME '.gemini\antigravity-cli') 'antigravity-oauth-token'))) {
     Write-Host "No Gemini API key or Antigravity OAuth token found. Configure a candidate in the Gemini API key list." -ForegroundColor Yellow
 }
