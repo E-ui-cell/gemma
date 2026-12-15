@@ -1,0 +1,9 @@
+﻿# Session exports
+*.json
+
+# Logs
+*.log
+
+# Temporary
+*.tmp
+*.temp
