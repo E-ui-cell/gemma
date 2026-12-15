@@ -75,10 +75,10 @@ function Build-GemmaNvidiaChatPayload {
     $tools = @(ConvertTo-GemmaNvidiaTools -GeminiTools $GeminiTools)
     if ($tools.Count -gt 0) { $payload.tools = $tools; $payload.tool_choice = 'auto' }
 
-    $effectiveEffort = Get-GemmaRequestEffort -Provider 'nvidia' -Model $script:MODEL
-    if (-not [string]::IsNullOrWhiteSpace($effectiveEffort) -and $effectiveEffort -ne 'none') {
+    $effortResolution = Get-GemmaEffortResolution -Provider 'nvidia' -Model $script:MODEL
+    if (-not [string]::IsNullOrWhiteSpace($effortResolution.Parameter)) {
         # NVIDIA NIM accepts reasoning_effort on supported reasoning models.
-        $payload.reasoning_effort = $effectiveEffort
+        $payload.reasoning_effort = $effortResolution.Effort
         # Also request thinking via chat_template_kwargs for Nemotron-style models.
         $payload.chat_template_kwargs = @{ enable_thinking = $true }
     } else {
