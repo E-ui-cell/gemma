@@ -7,3 +7,6 @@
 # Temporary
 *.tmp
 *.temp
+
+# Session/temp private files
+*.zip
