@@ -1,17 +1,45 @@
 function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
+    # Own TreatControlCAsInput for the whole interactive lifecycle so Ctrl+C is
+    # always delivered as a readable key (never a script-terminating signal).
+    # NOTE: no scriptblock CancelKeyPress handler — it throws on the OS signal
+    # thread (no Runspace). Restored in the finally below on .q exit.
+    $previousChatLoopTreatControlCAsInput = $null
+    try {
+        $previousChatLoopTreatControlCAsInput = [Console]::TreatControlCAsInput
+        [Console]::TreatControlCAsInput = $true
+    } catch {}
+    try {
 while ($true) {
     if ($script:OneShotCompleted) { break }
     # Single owner of the interactive input buffer.
-    if ($script:OneShot) { $firstLine = $Prompt; $Prompt = $null } else { $firstLine = Read-GemLineFallback }
+    if ($script:GemmaTypeAheadCancelled) {
+        $script:GemmaTypeAheadCancelled = $false
+        continue
+    }
+    if ($script:OneShot) { $firstLine = $Prompt; $Prompt = $null }
+    elseif ([string]$script:GemmaTypeAheadBuffer -and ([string]$script:GemmaTypeAheadBuffer).Contains("`n")) {
+        $queuedBuffer = [string]$script:GemmaTypeAheadBuffer
+        $queuedNewlineIndex = $queuedBuffer.IndexOf("`n")
+        $firstLine = $queuedBuffer.Substring(0, $queuedNewlineIndex)
+        $script:GemmaTypeAheadBuffer = $queuedBuffer.Substring($queuedNewlineIndex + 1)
+    } else { $firstLine = Read-GemLineFallback -Contents $Contents }
     if ([string]::IsNullOrWhiteSpace($firstLine)) { continue }
 
     $lineBuffer = [System.Collections.Generic.List[string]]::new()
     $lineBuffer.Add($firstLine)
 
     $rawInput = [string]::Join("`n", $lineBuffer)
-    $trimmedInput = $rawInput.Trim()    # MIRA INPUT HISTORY - record accepted input
+    $trimmedInput = $rawInput.Trim()
+    if ($trimmedInput.StartsWith('/') -and $script:CommandPrefixMode -in @('slash', 'both')) {
+        $slashCommandName = '.' + (($trimmedInput.Substring(1) -split '\s+')[0].ToLowerInvariant())
+        if ($script:GemCommands -contains $slashCommandName -or $slashCommandName -in @('.settings', '.cmdstyle', '.chat', '.toolhistory', '.thinking', '.agent', '.tab', '.bg', '.tasks', '.expand', '.compact', '.proxy', '.ttsmodel')) {
+            $trimmedInput = '.' + $trimmedInput.Substring(1)
+            $rawInput = $trimmedInput
+        }
+    }
+    # MIRA INPUT HISTORY - record accepted input
     if (-not [string]::IsNullOrWhiteSpace($rawInput)) {
         if ($script:MiraInputHistory.Count -ge $script:MiraHistoryMax) {
             $script:MiraInputHistory.RemoveAt(0)
@@ -53,7 +81,114 @@ while ($true) {
         continue
     }
 
+    if ($trimmedInput -ieq '.agent' -or $trimmedInput.StartsWith('.agent ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaAgentCommand -Argument $trimmedInput.Substring(6).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.cmdstyle' -or $trimmedInput.StartsWith('.cmdstyle ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaCmdStyleCommand -Argument $trimmedInput.Substring(9).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.settings' -or $trimmedInput.StartsWith('.settings ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaSettingsCommand -Argument $trimmedInput.Substring(9).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.chat' -or $trimmedInput.StartsWith('.chat ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaChatModeCommand -Argument $trimmedInput.Substring(5).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.toolhistory' -or $trimmedInput.StartsWith('.toolhistory ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaToolHistoryCommand -Argument $trimmedInput.Substring(12).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.thinking' -or $trimmedInput.StartsWith('.thinking ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaThinkingCommand -Argument $trimmedInput.Substring(9).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.compact') {
+        Invoke-GemmaCompactCommand -Contents $Contents
+        continue
+    }
+    if ($trimmedInput -ieq '.expand' -or $trimmedInput.StartsWith('.expand ', [StringComparison]::OrdinalIgnoreCase)) {
+        Expand-GemmaFoldBlocks -Argument $trimmedInput.Substring(7).Trim()
+        continue
+    }
+    if ($trimmedInput -ieq '.tab' -or $trimmedInput.StartsWith('.tab ', [StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-GemmaTabCommand -Argument $trimmedInput.Substring(4).Trim()
+        $Contents = $script:Contents
+        continue
+    }
+    if ($trimmedInput -ieq '.proxy' -or $trimmedInput.StartsWith('.proxy ', [StringComparison]::OrdinalIgnoreCase)) {
+        if (Get-Command Invoke-GemmaProxyCommand -ErrorAction SilentlyContinue) {
+            Invoke-GemmaProxyCommand -Argument $trimmedInput.Substring(6).Trim()
+        } else {
+            Write-Host '[Local proxy module is not loaded.]' -ForegroundColor Yellow
+        }
+        continue
+    }
+    if ($trimmedInput -ieq '.ttsmodel') {
+        Initialize-GemmaTts
+        Invoke-GemmaTtsModelPicker
+        continue
+    }
+    if ($trimmedInput -match '(?i)^\.tasks?(?:\s+(.*))?$') {
+        $taskId = if ($matches[1]) { $matches[1].Trim() } else { '' }
+        $bgOutput = Get-GemmaBackgroundOutput -Id $taskId
+        foreach ($job in @($bgOutput.jobs)) {
+            Write-Host (('[{0}] {1} done={2} exit={3}' -f $job.id, $job.kind, $job.done, $job.exit_code)) -ForegroundColor Cyan
+            if ($job.output) { Write-Host ([string]$job.output) -ForegroundColor Gray }
+        }
+        if (Get-Command Get-GemmaSubagentStatus -ErrorAction SilentlyContinue) {
+            $subStatus = Get-GemmaSubagentStatus
+            foreach ($subJob in @($subStatus.subagents)) {
+                Write-Host (('[subagent {0}] {1} done={2}' -f $subJob.id, $subJob.agent, $subJob.done)) -ForegroundColor Cyan
+                if ($subJob.text) { Write-Host ([string]$subJob.text) -ForegroundColor Gray }
+            }
+        }
+        $runningCount = @($bgOutput.jobs | Where-Object { $_.running }).Count
+        Write-Host ("[bg: $runningCount running]") -ForegroundColor DarkGray
+        continue
+    }
+    if ($trimmedInput.StartsWith('.bg ', [StringComparison]::OrdinalIgnoreCase) -or $trimmedInput.StartsWith('& ', [StringComparison]::OrdinalIgnoreCase)) {
+        $bgRemainder = if ($trimmedInput.StartsWith('.bg ', [StringComparison]::OrdinalIgnoreCase)) { $trimmedInput.Substring(4).Trim() } else { $trimmedInput.Substring(2).Trim() }
+        if (-not $bgRemainder) { Write-Host 'Usage: .bg <powershell command> | .bg @<agent> <prompt>' -ForegroundColor Yellow; continue }
+        if ($bgRemainder -match '(?s)^@([a-zA-Z0-9_-]+)\s+(.+)$' -and (Get-Command Invoke-GemmaSubagent -ErrorAction SilentlyContinue)) {
+            $bgAgentResult = Invoke-GemmaSubagent -Agent $matches[1] -Prompt $matches[2] -Background $true
+            Write-Host ("[Subagent started: {0} agent={1}]" -f $bgAgentResult.id, $bgAgentResult.agent) -ForegroundColor Green
+        } else {
+            $bgJobResult = Start-GemmaBackgroundCommand -Command $bgRemainder -Kind 'powershell'
+            Write-Host ("[Background job started: {0}]" -f $bgJobResult.id) -ForegroundColor Green
+        }
+        continue
+    }
+
+    if ($trimmedInput -ieq '.kill' -or $trimmedInput.StartsWith('.kill ',[StringComparison]::OrdinalIgnoreCase)) {
+        $killTarget = 'last'
+        if ($trimmedInput.Length -gt 5) { $killTarget = $trimmedInput.Substring(5).Trim() }
+        $killResult = Stop-GemmaTrackedProcess -Target $killTarget
+        if ($null -ne $killResult.results) {
+            foreach ($result in @($killResult.results)) {
+                if ($result.stopped) { Write-Host (('[Process stopped] {0} (PID {1})' -f $result.process_name,$result.process_id)) -ForegroundColor Yellow }
+                else { Write-Host (('[Process not stopped] PID {0}: {1}' -f $result.process_id,$result.error)) -ForegroundColor Yellow }
+            }
+        }
+        if ($killResult.error) { Write-Host ('[Process control] ' + $killResult.error) -ForegroundColor DarkGray }
+        continue
+    }
+    if ($trimmedInput -ieq '.speak') {
+        Initialize-GemmaTts
+        Invoke-GemmaSpeakLatest -Contents $Contents
+        continue
+    }
+
+    if ($trimmedInput -ieq '.stop') {
+        Initialize-GemmaTts
+        Stop-GemmaTtsPlayback
+        continue
+    }
+
     if ($trimmedInput -ieq '.replay') {
+        Initialize-GemmaTts
         Invoke-GemmaReplayLatest -Contents $Contents
         continue
     }
@@ -129,7 +264,8 @@ while ($true) {
         if ($Contents.Count -gt 0) {
             $lastModelTurn = $Contents | Where-Object { $_.role -eq "model" } | Select-Object -Last 1
             if ($lastModelTurn) {
-                Save-GeminiCodeBlocks -Text $lastModelTurn.parts[0].text
+                $saveText = [string]::Join("`n", @($lastModelTurn.parts | Where-Object { $_.text -and -not $_.thought } | ForEach-Object { [string]$_.text }))
+                Save-GeminiCodeBlocks -Text $saveText
             } else {
                 Write-Host "`n[No model reply found to extract code from]" -ForegroundColor Yellow
             }
@@ -145,18 +281,25 @@ while ($true) {
     if ($trimmedInput -eq ".exportsession" -or $trimmedInput.StartsWith(".exportsession ", [StringComparison]::OrdinalIgnoreCase)) {
         $sessionName = $trimmedInput.Substring(".exportsession".Length).Trim()
         if (-not $sessionName) { $sessionName = Get-Date -Format 'yyMMddHHmm' }
-        $fileName = if ($sessionName.EndsWith(".json")) { $sessionName } else { "$sessionName.json" }
-
+        $fileName = Resolve-GemmaSessionPath -Name $sessionName
+        if (-not $fileName) {
+            Write-Host "`n[Error: Invalid session path (traversal or outside the working directory is rejected): $sessionName]" -ForegroundColor Red
+            continue
+        }
         $sessionData = @{
-            SessionName = "Mira" # <-- Change this to match your session name
+            SessionName = "Mira"
+            ExportedAt  = (Get-Date).ToString('o')
+            Provider    = [string]$script:Provider
+            Model       = [string]$script:MODEL
+            Agent       = [string]$script:ActiveAgentName
             Contents    = $Contents
         }
-        $sessionData | ConvertTo-Json -Depth 10 | Set-Content -Path $fileName -Encoding UTF8
+        $sessionData | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fileName -Encoding UTF8
         Write-Host "`n[Session saved to $fileName]" -ForegroundColor Green
         continue
     }
 
-    if ($trimmedInput.StartsWith(".loadsession")) {
+    if ($trimmedInput -ieq ".loadsession" -or $trimmedInput.StartsWith(".loadsession ", [StringComparison]::OrdinalIgnoreCase)) {
         if ($script:NoSession) {
             Write-Host "[Session loading is disabled while .oneshot is ON.]" -ForegroundColor Yellow
             continue
@@ -166,13 +309,29 @@ while ($true) {
             Write-Host "`n[Error: Specify a session file name]" -ForegroundColor Red
             continue
         }
-        $fileName = if ($sessionName.EndsWith(".json")) { $sessionName } else { "$sessionName.json" }
-        if (Test-Path $fileName) {
-            $jsonContent = Get-Content -Path $fileName -Raw -Encoding UTF8
+        $fileName = Resolve-GemmaSessionPath -Name $sessionName
+        if (-not $fileName) {
+            Write-Host "`n[Error: Invalid session path (traversal or outside the working directory is rejected): $sessionName]" -ForegroundColor Red
+            continue
+        }
+        if (Test-Path -LiteralPath $fileName) {
+            $jsonContent = Get-Content -LiteralPath $fileName -Raw -Encoding UTF8
             $loadedData = $jsonContent | ConvertFrom-Json
             $Contents.Clear()
-            foreach ($turn in $loadedData.Contents) { [void]$Contents.Add($turn) }
+            foreach ($turn in @($loadedData.Contents)) {
+                $normalizedTurn = ConvertTo-GemmaNormalizedTurn -InputObject $turn
+                if ($null -ne $normalizedTurn) { [void]$Contents.Add($normalizedTurn) }
+            }
+            if ($loadedData.Provider -and $loadedData.Model -and (Get-Command Set-GemmaActiveModel -ErrorAction SilentlyContinue)) {
+                try { [void](Set-GemmaActiveModel -Provider ([string]$loadedData.Provider) -Model ([string]$loadedData.Model)) } catch {}
+            }
+            if ($loadedData.Agent -and (Get-Command Set-GemmaActiveAgent -ErrorAction SilentlyContinue)) {
+                try { [void](Set-GemmaActiveAgent -Name ([string]$loadedData.Agent) -Quiet) } catch {}
+            }
             Write-Host "`n[Session loaded from $fileName]" -ForegroundColor Green
+            if (Get-Command Show-GemmaSessionTranscript -ErrorAction SilentlyContinue) {
+                Show-GemmaSessionTranscript -Contents $Contents
+            }
         } else {
             Write-Host "`n[Error: Session file not found -> $fileName]" -ForegroundColor Red
         }
@@ -186,11 +345,20 @@ while ($true) {
         $commandToRun = $trimmedInput.Substring(1).Trim()
         Write-Host "`n[Executing local command: $commandToRun]" -ForegroundColor DarkYellow
         try {
-            $cmdOutput = Invoke-Expression $commandToRun 2>&1 | Out-String
-            Write-Host $cmdOutput -ForegroundColor Gray
-            $modelCmdOutput = $cmdOutput
-            if ($modelCmdOutput.Length -gt $MIRA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$MIRA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to the model]" }
-            $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nOutput:`n$modelCmdOutput" } )
+            $localWorkingDirectory = ''
+            try { $localWorkingDirectory = [string](Get-Location).ProviderPath } catch {}
+            $fgLocalResult = Invoke-GemmaForegroundPowerShell -Command $commandToRun -WorkingDirectory $localWorkingDirectory
+            if ($fgLocalResult.cancelled) {
+                Write-Host '[Command cancelled with Ctrl+C.]' -ForegroundColor Yellow
+                $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nCancelled with Ctrl+C (isolated runspace stopped; GEMMA host unaffected)." } )
+            } else {
+                $cmdOutput = [string]$fgLocalResult.output
+                if ($cmdOutput) { Write-Host $cmdOutput -ForegroundColor Gray }
+                $modelCmdOutput = $cmdOutput
+                if ($fgLocalResult.error) { $modelCmdOutput += "`n[Error: $($fgLocalResult.error)]" }
+                if (-not $MIRA_TOOL_LIMITS_UNLIMITED -and $modelCmdOutput.Length -gt $MIRA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$MIRA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to the model]" }
+                $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nOutput:`n$modelCmdOutput" } )
+            }
         } catch {
             $errOutput = $_.Exception.Message
             Write-Host "[Error]: $errOutput" -ForegroundColor Red
@@ -348,6 +516,29 @@ while ($true) {
     # ==========================================================================
     # STANDARD CHAT INPUT
     # ==========================================================================
+    elseif ($trimmedInput -match '(?s)^@([a-zA-Z0-9_-]+)\s+(.+)$') {
+        $invokedAgentName = $matches[1]
+        $invokedAgentPrompt = $matches[2]
+        $invokedAgentDef = $null
+        try { $invokedAgentDef = Get-GemmaAgent -Name $invokedAgentName } catch {}
+        if ($null -eq $invokedAgentDef -or -not (Get-Command Invoke-GemmaSubagent -ErrorAction SilentlyContinue)) {
+            $userParts = @( @{ text = $rawInput } )
+        } else {
+            $directSubagentResult = Invoke-GemmaSubagent -Agent $invokedAgentName -Prompt $invokedAgentPrompt -Background $false
+            $directResultText = [string]$directSubagentResult.text
+            if (-not $directResultText -and $directSubagentResult.error) { $directResultText = '[Subagent error] ' + [string]$directSubagentResult.error }
+            if (-not $directResultText) { $directResultText = '[Subagent returned no text.]' }
+            Write-Host $directResultText -ForegroundColor Cyan
+            if (-not $script:NoSession) {
+                [void]$Contents.Add(@{ role = 'user'; parts = @(@{ text = $rawInput }) })
+                [void]$Contents.Add(@{ role = 'model'; parts = @(@{ text = $directResultText }) })
+            }
+            $script:LastAssistantReply = $directResultText
+            if ($script:OneShot) { $script:OneShotCompleted = $true }
+            Sync-GemmaConfig
+            continue
+        }
+    }
     else {
         $userParts = @( @{ text = $rawInput } )
     }
@@ -369,5 +560,9 @@ while ($true) {
         if ($script:NoSession) { $Contents.Clear() }
     }
 
-}
+    }
+    }
+    finally {
+        try { if ($null -ne $previousChatLoopTreatControlCAsInput) { [Console]::TreatControlCAsInput = $previousChatLoopTreatControlCAsInput } } catch {}
+    }
 }

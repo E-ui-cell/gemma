@@ -1,6 +1,12 @@
-    $toolConfiguration = Get-GemmaToolConfiguration
+    $script:LastTurnError = ''
+    if (-not $script:GemmaAntigravityEndpointFallbackActive) { $script:GemmaAntigravityEndpointIndex = 0 }
+    $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
     $GeminiTools = $toolConfiguration.Tools
     $GeminiToolConfig = $toolConfiguration.ToolConfig
+    if ([string]$script:ToolHistoryMode -eq 'prune') {
+        try { Invoke-GemmaPruneHistoryToolOutputs -History $Contents } catch {}
+    }
+    $attachNativeGrounding = ($script:Provider -in @('antigravity', 'gemini') -and -not $script:CommandMode -and $script:GoogleSearchGrounding -and $null -eq $GeminiTools)
 
     # Everything added for this user turn is rolled back on cancellation or
     # request failure. This prevents stale/empty context on the next loop.
@@ -9,68 +15,176 @@
     # final answer. Keep the tool exchange inside the same user turn.
     $toolLoop = $true
     $toolRounds = 0
-    $maxToolRounds = $MIRA_MAX_TOOL_ROUNDS
+    $unlimitedTools = [bool]$MIRA_TOOL_LIMITS_UNLIMITED
+    $maxToolRounds = if ($unlimitedTools) { 0 } else { [int]$MIRA_MAX_TOOL_ROUNDS }
     # One stopwatch and token accumulator cover the entire turn, including
-    # function-call rounds, so the final header reports total request time.
+    # function-call rounds, so the editable prompt reports total request time.
     $turnStopwatch = [Diagnostics.Stopwatch]::StartNew()
     $turnPromptTokens = 0
     $turnCompletionTokens = 0
+    $script:GemmaPromptStatus = $null
+    $toolExchangeCommitted = $false
+    $turnSearchResultsAttached = $false
+    $turnToolOutputChars = 0
+    $turnToolCallCount = 0
 
     try {
-        # Native Search is conditional, not mandatory for ordinary conversation.
-        # Only an explicit/current-information request invokes the Search phase.
-        # Follow-up chat and simple requests go directly to the selected model.
-        if ($script:Provider -eq 'antigravity' -and -not $script:CommandMode -and
-            (Test-GemmaSearchIntent -Text $rawInput)) {
-            Invoke-GemmaAntigravityGoogleSearchPreflight
-        }
+        # Grounding is model-driven (hydrogen-rev step 1): no mandatory
+        # Test-GemmaSearchIntent gate and no separate preflight round-trip.
+        # - No local tools + grounding ON: native googleSearch is attached to
+        #   the answer request below ($attachNativeGrounding).
+        # - Local tools + grounding ON: the callable google_search tool runs
+        #   an isolated native-Search request when the model chooses.
+        # - Grounding OFF: neither path is attached nor declared.
+        if ($script:Provider -eq 'opencode') {
+            $openCodeSystemText = ''
+            try { $openCodeSystemText = [string](@($SystemInstruction.parts | Where-Object { $_.text } | ForEach-Object { [string]$_.text }) -join "`n") } catch {}
+            $openCodeResult = Invoke-GemmaOpenCodeGenerate -Prompt ([string]$rawInput) -SystemText $openCodeSystemText
+            try { Add-GemmaUsageRecord -Provider 'opencode' -Model ([string]$script:MODEL) -Succeeded $true } catch {}
+            $openCodeReply = Normalize-MiraReply ([string]$openCodeResult.text)
+            if (-not [string]::IsNullOrWhiteSpace($openCodeReply)) {
+                [Console]::Out.WriteLine($openCodeReply)
+            }
+            $script:LastAssistantReply = $openCodeReply
+            [void]$Contents.Add(@{ role = 'model'; parts = @(@{ text = $openCodeReply }) })
+            $toolLoop = $false
+        } else {
 
         while ($toolLoop) {
         $toolRounds++
-        if ($toolRounds -gt $maxToolRounds) {
+        if ($maxToolRounds -gt 0 -and $toolRounds -gt $maxToolRounds) {
             throw "Tool loop exceeded $maxToolRounds rounds; aborting this turn to prevent an infinite request cycle."
         }
 
         $usingOpenAI = ($script:Provider -eq 'openai')
+        $usingGroq = ($script:Provider -eq 'groq')
+        $usingNvidia = ($script:Provider -eq 'nvidia')
+        $usingProxyClient = ($script:Provider -eq 'proxy')
+        $usingOpenAICompatible = ($usingOpenAI -or $usingGroq -or $usingNvidia -or $usingProxyClient)
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
+        $streamMode = [string]$script:StreamingMode
+        $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
+        $streamGroqChat = (($usingGroq -or $usingNvidia -or $usingProxyClient) -and $streamMode -ne 'off')
+        $streamOpenAICompatible = ($streamOpenAIResponses -or $streamGroqChat)
+        $streamGoogle = (-not $usingOpenAICompatible -and $streamMode -ne 'off')
+        $streamingActive = ($streamOpenAICompatible -or $streamGoogle)
+
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingOpenAI) {
             $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
+        } elseif ($usingGroq) {
+            $payloadObj = Build-GemmaGroqChatPayload -SystemInstruction $SystemInstruction -Contents $Contents -Streaming ($streamMode -ne 'off')
+        } elseif ($usingNvidia) {
+            if ($script:GemmaNvidiaRetryWithoutThinking) {
+                $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents -Streaming ($streamMode -ne 'off') -RetryWithoutThinking
+            } else {
+                $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents -Streaming ($streamMode -ne 'off')
+            }
+        } elseif ($usingProxyClient) {
+            $payloadObj = Build-GemmaProxyClientChatPayload -SystemInstruction $SystemInstruction -Contents $Contents -Streaming ($streamMode -ne 'off')
         } else {
             $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents
         }
-        $streamMode = [string]$script:StreamingMode
-        $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
-        $streamGoogle = (-not $usingOpenAI -and $streamMode -ne 'off')
-        $streamingActive = ($streamOpenAIResponses -or $streamGoogle)
         if ($streamOpenAIResponses) {
             # Luna uses the Responses API SSE stream when streaming is enabled.
             $payloadObj.stream = $true
         }
+        if ($attachNativeGrounding -and -not $usingOpenAICompatible) {
+            $payloadObj.tools = @(@{ googleSearch = @{} })
+            if ($script:Provider -eq 'antigravity') {
+                $payloadObj.toolConfig = @{ includeServerSideToolInvocations = $true }
+            } elseif ($payloadObj.Contains('toolConfig')) {
+                # Gemini v1beta: no functionCallingConfig alongside googleSearch.
+                [void]$payloadObj.Remove('toolConfig')
+            }
+        }
         $usingAntigravityOAuth = ($script:Provider -eq 'antigravity')
+        if ($usingAntigravityOAuth -and -not $script:CommandMode) {
+            Add-GemmaAntigravitySearchCapabilityInstruction -Payload $payloadObj -GroundingEnabled ([bool]$script:GoogleSearchGrounding)
+        }
         $requestApiKeys = @()
         $requestKeyIndex = 0
         $requestProviderName = 'gemini'
+        $requestPayloadsByKey = @()
+        $requestHeadersByKey = @()
 
         if ($usingAntigravityOAuth) {
             $requestProviderName = 'antigravity'
-            $accessToken = Get-AntigravityAccessToken
-            $project = Get-AntigravityProject
-            $payloadObj.systemInstruction.role = "user"
+            $systemInstructionClone = [ordered]@{}
+            foreach ($sysKey in @($payloadObj.systemInstruction.Keys)) { $systemInstructionClone[$sysKey] = $payloadObj.systemInstruction[$sysKey] }
+            $systemInstructionClone.role = 'user'
+            $payloadObj.systemInstruction = $systemInstructionClone
             if ($payloadObj.Contains("safetySettings")) { [void]$payloadObj.Remove("safetySettings") }
-            $requestEnvelope = @{
-                project = $project
-                requestId = "agent-" + [guid]::NewGuid().ToString("N")
-                request = $payloadObj
-                model = $MODEL
-                userAgent = "antigravity"
-                requestType = "agent"
+            $antigravityEndpointBase = 'https://daily-cloudcode-pa.googleapis.com'
+            $script:GemmaAntigravityLiveEndpointCount = 1
+            try {
+                $liveAntigravityEndpoints = @(Get-GemmaLiveEndpoints -Kind 'antigravity')
+                $script:GemmaAntigravityLiveEndpointCount = [Math]::Max(1, $liveAntigravityEndpoints.Count)
+                if ($liveAntigravityEndpoints.Count -gt 0) {
+                    $endpointIndexForTurn = [Math]::Min([Math]::Max(0, [int]$script:GemmaAntigravityEndpointIndex), $liveAntigravityEndpoints.Count - 1)
+                    $antigravityEndpointBase = [string]$liveAntigravityEndpoints[$endpointIndexForTurn]
+                }
+            } catch {}
+            $script:GemmaAntigravityUsedEndpointBase = [string]$antigravityEndpointBase
+            $antigravityEndpointPrefix = if ($antigravityEndpointBase.EndsWith('v1internal:')) { $antigravityEndpointBase } elseif ($antigravityEndpointBase.EndsWith('/')) { $antigravityEndpointBase + 'v1internal:' } else { $antigravityEndpointBase + '/v1internal:' }
+            if ($streamGoogle) { $url = $antigravityEndpointPrefix + "streamGenerateContent?alt=sse" }
+            else { $url = $antigravityEndpointPrefix + "generateContent" }
+
+            $requestApiKeys = @(Get-AntigravityTokenFiles)
+            if ($requestApiKeys.Count -eq 0) { throw 'Google loadCodeAssist did not return cloudaicompanionProject.' }
+            $requestPayloadsByKey = New-Object System.Collections.ArrayList
+            $requestHeadersByKey = New-Object System.Collections.ArrayList
+            $requestId = "agent-" + [guid]::NewGuid().ToString("N")
+            $lastAntigravityProjectError = $null
+            foreach ($tokenFile in $requestApiKeys) {
+                try {
+                    $accessToken = Get-AntigravityAccessToken -Path $tokenFile
+                    $project = Get-AntigravityProjectForTokenFile -TokenFile $tokenFile
+                    $requestEnvelope = @{
+                        project = $project
+                        requestId = $requestId
+                        request = $payloadObj
+                        model = [string]$script:MODEL
+                        userAgent = (Get-AntigravityRequestUserAgent)
+                        requestType = "agent"
+                    }
+                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 30
+                    [void]$requestPayloadsByKey.Add([System.Text.Encoding]::UTF8.GetBytes($jsonPayload))
+                    [void]$requestHeadersByKey.Add((Get-AntigravityHeaders -AccessToken $accessToken))
+                } catch {
+                    $lastAntigravityProjectError = $_
+                }
             }
-            $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 30
-            if ($streamGoogle) { $url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse" }
-            else { $url = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent" }
-            $requestHeaders = Get-AntigravityHeaders -AccessToken $accessToken
+            if ($requestPayloadsByKey.Count -eq 0 -and -not $script:OneShot -and -not [Console]::IsInputRedirected -and $requestApiKeys.Count -gt 0) {
+                # Last resort only: no token yielded a project. Try ONE token
+                # with interactive validation (browser + bounded retry) instead
+                # of doing this for every token on every turn.
+                try {
+                    $validationTokenFile = [string]$requestApiKeys[0]
+                    $accessToken = Get-AntigravityAccessToken -Path $validationTokenFile
+                    $project = Get-AntigravityProjectForTokenFile -TokenFile $validationTokenFile -OpenValidation
+                    $requestEnvelope = @{
+                        project = $project
+                        requestId = $requestId
+                        request = $payloadObj
+                        model = [string]$script:MODEL
+                        userAgent = (Get-AntigravityRequestUserAgent)
+                        requestType = "agent"
+                    }
+                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 30
+                    [void]$requestPayloadsByKey.Add([System.Text.Encoding]::UTF8.GetBytes($jsonPayload))
+                    [void]$requestHeadersByKey.Add((Get-AntigravityHeaders -AccessToken $accessToken))
+                } catch {
+                    $lastAntigravityProjectError = $_
+                }
+            }
+            if ($requestPayloadsByKey.Count -eq 0) {
+                if ($null -ne $lastAntigravityProjectError) { throw $lastAntigravityProjectError }
+                throw 'Google loadCodeAssist did not return cloudaicompanionProject.'
+            }
+            $jsonPayload = '{}'
+            $requestHeaders = @{}
         } elseif ($usingOpenAI) {
             $requestApiKeys = @(Get-GemmaOpenAIApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'OpenAI API key is not configured in the OpenAI candidate list in Defaults.ps1.' }
@@ -80,16 +194,43 @@
             else { $url = 'https://api.openai.com/v1/chat/completions' }
             $requestHeaders = @{}
             $requestProviderName = 'openai'
+        } elseif ($usingGroq) {
+            $requestApiKeys = @(Get-GroqApiKeys)
+            if ($requestApiKeys.Count -eq 0) { throw 'Groq API key is not configured in the Groq candidate list in Defaults.ps1.' }
+            if ($null -ne $script:MiraGroqApiKeyIndex) { $requestKeyIndex = [int]($script:MiraGroqApiKeyIndex % $requestApiKeys.Count) }
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $url = 'https://api.groq.com/openai/v1/chat/completions'
+            $requestHeaders = @{}
+            $requestProviderName = 'groq'
+        } elseif ($usingNvidia) {
+            $requestApiKeys = @(Get-NvidiaApiKeys)
+            if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA API key is not configured. Set NVIDIA_API_KEY or NVIDIA_APIJ.' }
+            if ($null -ne $script:MiraNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:MiraNvidiaApiKeyIndex % $requestApiKeys.Count) }
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $url = ([string]$MIRA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions'
+            $requestHeaders = @{}
+            $requestProviderName = 'nvidia'
+        } elseif ($usingProxyClient) {
+            $proxyClientBearer = 'local'
+            if ($env:MIRA_PROXY_API_KEY) { $proxyClientBearer = [string]$env:MIRA_PROXY_API_KEY }
+            elseif ($MIRA_PROXY_CLIENT_API_KEY) { $proxyClientBearer = [string]$MIRA_PROXY_CLIENT_API_KEY }
+            $requestApiKeys = @($proxyClientBearer)
+            $requestKeyIndex = 0
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $url = (Get-GemmaProxyClientBaseUrl) + '/chat/completions'
+            $requestHeaders = @{}
+            $requestProviderName = 'proxy'
         } else {
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
             if ($null -ne $script:MiraGeminiApiKeyIndex) { $requestKeyIndex = [int]($script:MiraGeminiApiKeyIndex % $requestApiKeys.Count) }
             $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
-            if ($streamGoogle) { $url = "https://generativelanguage.googleapis.com/v1beta/models/$($MODEL):streamGenerateContent?alt=sse" }
-            else { $url = "https://generativelanguage.googleapis.com/v1beta/models/$($MODEL):generateContent" }
+            if ($streamGoogle) { $url = "https://generativelanguage.googleapis.com/v1beta/models/$([string]$script:MODEL):streamGenerateContent?alt=sse" }
+            else { $url = "https://generativelanguage.googleapis.com/v1beta/models/$([string]$script:MODEL):generateContent" }
             $requestHeaders = @{ 'x-goog-api-key' = $requestApiKeys[$requestKeyIndex] }
         }
 
+        $requestKeyRotationErrorCodes = if ($usingGroq) { @($script:GroqKeyRotationErrorCodes) } else { @($script:OpenAIKeyRotationErrorCodes) }
         $requestStats = [hashtable]::Synchronized(@{
             HttpAttempts = 0
             LastKeyIndex = -1
@@ -110,6 +251,8 @@
 
         try {
             $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
+            if (-not $requestPayloadsByKey -or $requestPayloadsByKey.Count -eq 0) { $requestPayloadsByKey = @(,$utf8Bytes) }
+            if (-not $requestHeadersByKey -or $requestHeadersByKey.Count -eq 0) { $requestHeadersByKey = @($requestHeaders) }
             $frames = @('.  ', '.. ', '...', '   ')
             $i = 0
             $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -142,7 +285,48 @@
             $powershell = [Management.Automation.PowerShell]::Create()
             $powershell.Runspace = $runspace
             [void]$powershell.AddScript({
-                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes)
+                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes, $maxTransientRetries, $retryBaseDelaySeconds, $retryMaxDelaySeconds, $maxRetryAfterSeconds, $maxTimeoutRetries, $requestPayloadsByKey, $requestHeadersByKey)
+                $parseRetryAfterHeader = {
+                    param($HeaderValue)
+                    if ($null -eq $HeaderValue) { return 0 }
+                    $headerText = ([string]$HeaderValue).Trim()
+                    if (-not $headerText) { return 0 }
+                    $headerSeconds = 0
+                    if ([int]::TryParse($headerText, [ref]$headerSeconds)) { return [Math]::Max(0, $headerSeconds) }
+                    $headerDate = [datetime]::MinValue
+                    $headerStyles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+                    if ([datetime]::TryParse($headerText, [Globalization.CultureInfo]::InvariantCulture, $headerStyles, [ref]$headerDate)) {
+                        return [Math]::Max(0, [int][Math]::Ceiling(($headerDate - (Get-Date).ToUniversalTime()).TotalSeconds))
+                    }
+                    return 0
+                }
+                $providerLabelForWorker = if ($providerName -eq 'nvidia') { 'NVIDIA' } elseif ($providerName -eq 'proxy') { 'Local Proxy' } else { 'Groq' }
+                $getWorkerRetryAfterHeader = {
+                    param($Resp)
+                    try {
+                        if ($Resp -is [System.Net.HttpWebResponse]) { return $Resp.Headers['Retry-After'] }
+                        $headerValues = $null
+                        if ($Resp.Headers.TryGetValues('Retry-After', [ref]$headerValues)) { return [string]::Join(',', @($headerValues)) }
+                    } catch {}
+                    return ''
+                }
+                $getWorkerResponseBody = {
+                    param($Resp)
+                    try {
+                        if ($Resp -is [System.Net.HttpWebResponse]) {
+                            $respStream = $Resp.GetResponseStream()
+                            if ($null -ne $respStream) {
+                                $respReader = New-Object System.IO.StreamReader($respStream, [System.Text.Encoding]::UTF8)
+                                $respBodyText = $respReader.ReadToEnd()
+                                $respReader.Dispose(); $respStream.Dispose()
+                                return $respBodyText
+                            }
+                            return ''
+                        }
+                        if ($null -ne $Resp.Content) { return $Resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+                    } catch {}
+                    return ''
+                }
                 $getProviderRateHeaders = {
                     param($Headers)
                     $snapshot = @{}
@@ -177,9 +361,25 @@
                         }
                     } catch {}
                 }
+                $timeoutRetryCount = 0
+                $getRetryDelay = {
+                    param([int]$Attempt,[int]$RetryAfterSeconds)
+                    $retryPower = [Math]::Max(0,[int]$Attempt)
+                    $baseDelay = [double]$retryBaseDelaySeconds * [Math]::Pow(2,$retryPower)
+                    if ($baseDelay -gt [double]$retryMaxDelaySeconds) {
+                        $baseDelay = [double]$retryMaxDelaySeconds
+                    }
+                    $jitterPermille = Get-Random -Minimum 800 -Maximum 1201
+                    $delay = [int][Math]::Max(1,[Math]::Ceiling($baseDelay * $jitterPermille / 1000.0))
+                    if ($RetryAfterSeconds -gt 0) {
+                        $providerDelay = [Math]::Min([double]$maxRetryAfterSeconds,[double]$RetryAfterSeconds)
+                        $delay = [int][Math]::Max($delay,[Math]::Ceiling($providerDelay))
+                    }
+                    return $delay
+                }
                 if ($streamGoogle) {
                     $lastFailure = ''
-                    $keyCount = if ($providerName -eq 'gemini') { [int]$keyPool.Count } else { 1 }
+                    $keyCount = if ($providerName -eq 'gemini') { [int]$keyPool.Count } elseif ($providerName -eq 'antigravity') { [int]$requestPayloadsByKey.Count } else { 1 }
                     if ($keyCount -lt 1) { throw 'Gemini streaming has no configured API key candidates.' }
 
                     # Replay after recoverable interruptions and suppress the exact
@@ -249,6 +449,8 @@
                         if ($null -ne $eventObject.error) {
                             $eventMessage = [string]$eventObject.error.message
                             if ([string]::IsNullOrWhiteSpace($eventMessage)) { $eventMessage = $EventJson }
+                            $eventCode = [string]$eventObject.error.code
+                            if ($eventCode -match '^\d{3}$') { throw "Google streaming API error ($eventCode): $eventMessage" }
                             throw "Google streaming API error: $eventMessage"
                         }
 
@@ -257,6 +459,8 @@
                         if ($null -ne $eventObject.response -and $null -ne $eventObject.response.error) {
                             $eventMessage = [string]$eventObject.response.error.message
                             if ([string]::IsNullOrWhiteSpace($eventMessage)) { $eventMessage = $EventJson }
+                            $eventCode = [string]$eventObject.response.error.code
+                            if ($eventCode -match '^\d{3}$') { throw "Google streaming API error ($eventCode): $eventMessage" }
                             throw "Google streaming API error: $eventMessage"
                         }
 
@@ -268,6 +472,11 @@
                             $ParseState.Usage = $eventObject.response.usageMetadata
                         } elseif ($null -ne $eventObject.usageMetadata) {
                             $ParseState.Usage = $eventObject.usageMetadata
+                        }
+                        if ($null -ne $eventObject.response -and $null -ne $eventObject.response.promptFeedback) {
+                            $ParseState.PromptFeedback = $eventObject.response.promptFeedback
+                        } elseif ($null -ne $eventObject.promptFeedback) {
+                            $ParseState.PromptFeedback = $eventObject.promptFeedback
                         }
                         $candidates = @($chunkResponse.candidates)
                         if ($candidates.Count -eq 0) { return }
@@ -392,8 +601,8 @@
                     }
 
                     for ($keyOffset = 0; $keyOffset -lt $keyCount; $keyOffset++) {
-                        $keyIndex = if ($providerName -eq 'gemini') { ($keyStart + $keyOffset) % $keyCount } else { -1 }
-                        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+                        $keyIndex = if ($providerName -eq 'gemini') { ($keyStart + $keyOffset) % $keyCount } elseif ($providerName -eq 'antigravity') { $keyOffset } else { -1 }
+                        for ($attempt = 0; $attempt -le $maxTransientRetries; $attempt++) {
                             $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
                             $requestStats.LastKeyIndex = $keyIndex
                             $requestStats.KeyCount = $keyCount
@@ -418,10 +627,18 @@
                                     }
                                     AnonymousCalls = @{}
                                     Usage = $null
+                                    PromptFeedback = $null
                                     HasToolCall = $false
                                     HasThoughts = $false
                                     HasResponseText = $false
                                     LastPartWasThought = $false
+                                }
+
+                                $attemptRequestBytes = $b
+                                $attemptRequestHeaders = $h
+                                if ($providerName -eq 'antigravity') {
+                                    if ($requestPayloadsByKey.Count -gt $keyIndex) { $attemptRequestBytes = [byte[]]$requestPayloadsByKey[$keyIndex] }
+                                    if ($requestHeadersByKey.Count -gt $keyIndex) { $attemptRequestHeaders = $requestHeadersByKey[$keyIndex] }
                                 }
 
                                 $httpRequest = [System.Net.HttpWebRequest]::Create($u)
@@ -430,28 +647,28 @@
                                 $httpRequest.Accept = 'text/event-stream'
                                 $httpRequest.Timeout = 180000
                                 $httpRequest.ReadWriteTimeout = 180000
-                                $httpRequest.ContentLength = [long]$b.Length
+                                $httpRequest.ContentLength = [long]$attemptRequestBytes.Length
                                 $httpRequest.AllowReadStreamBuffering = $false
 
                                 if ($providerName -eq 'gemini') {
                                     $httpRequest.Headers['x-goog-api-key'] = [string]$keyPool[$keyIndex]
                                 } else {
-                                    foreach ($headerName in $h.Keys) {
+                                    foreach ($headerName in $attemptRequestHeaders.Keys) {
                                         if ([string]$headerName -ieq 'User-Agent') {
-                                            $httpRequest.UserAgent = [string]$h[$headerName]
+                                            $httpRequest.UserAgent = [string]$attemptRequestHeaders[$headerName]
                                         } elseif ([string]$headerName -ieq 'Authorization') {
-                                            $httpRequest.Headers['Authorization'] = [string]$h[$headerName]
+                                            $httpRequest.Headers['Authorization'] = [string]$attemptRequestHeaders[$headerName]
                                         } elseif ([string]$headerName -ieq 'Accept' -or [string]$headerName -ieq 'Content-Type') {
                                             continue
                                         } else {
-                                            $httpRequest.Headers[[string]$headerName] = [string]$h[$headerName]
+                                            $httpRequest.Headers[[string]$headerName] = [string]$attemptRequestHeaders[$headerName]
                                         }
                                     }
                                 }
                                 $streamState.Request = $httpRequest
 
                                 $requestStream = $httpRequest.GetRequestStream()
-                                try { $requestStream.Write($b, 0, $b.Length) }
+                                try { $requestStream.Write($attemptRequestBytes, 0, $attemptRequestBytes.Length) }
                                 finally { $requestStream.Dispose() }
 
                                 $httpResponse = $httpRequest.GetResponse()
@@ -482,8 +699,31 @@
                                 }
 
                                 $streamParts = @($parseState.Candidate.content.parts)
+                                $promptBlockReason = [string]$parseState.PromptFeedback.blockReason
+                                if (-not [string]::IsNullOrWhiteSpace($promptBlockReason) -and $promptBlockReason -notin @('BLOCK_REASON_UNSPECIFIED','UNSPECIFIED')) {
+                                    $promptBlockDetail = [string]$parseState.PromptFeedback.blockReasonMessage
+                                    if ([string]::IsNullOrWhiteSpace($promptBlockDetail)) {
+                                        $promptBlockDetail = "Google's prompt safety filter reported $promptBlockReason."
+                                    }
+                                    throw "Google blocked the prompt before generating a response ($promptBlockReason). $promptBlockDetail"
+                                }
+                                foreach ($safetyRating in @($parseState.PromptFeedback.safetyRatings)) {
+                                    if ($safetyRating.blocked -eq $true) {
+                                        $safetyCategory = [string]$safetyRating.category
+                                        $safetyProbability = [string]$safetyRating.probability
+                                        throw "Google blocked the prompt based on safety rating $safetyCategory ($safetyProbability)."
+                                    }
+                                }
+                                $blockedFinishReason = [string]$parseState.Candidate.finishReason
+                                if ($blockedFinishReason -match '^(?i:SAFETY|RECITATION|BLOCKLIST|PROHIBITED_CONTENT|SPII|IMAGE_SAFETY|MODEL_ARMOR)$') {
+                                    $blockDetail = [string]$parseState.Candidate.finishMessage
+                                    if ([string]::IsNullOrWhiteSpace($blockDetail)) { $blockDetail = 'The response was blocked by Google content-safety controls.' }
+                                    throw "Google blocked candidate generation ($blockedFinishReason). $blockDetail"
+                                }
                                 if ($streamParts.Count -eq 0) {
-                                    throw 'Google streaming response ended without candidate content.'
+                                    $finishReason = [string]$parseState.Candidate.finishReason
+                                    $finishDetail = if ([string]::IsNullOrWhiteSpace($finishReason)) { 'unspecified' } else { $finishReason }
+                                    throw "Google streaming response ended without candidate content (finishReason=$finishDetail)."
                                 }
                                 if (-not $parseState.HasToolCall -and -not $parseState.HasResponseText) {
                                     if ([string]$parseState.Candidate.finishReason -match '(?i)MAX_TOKENS') {
@@ -496,7 +736,9 @@
                                         $finishDetail = if ([string]::IsNullOrWhiteSpace($finishReason)) { '' } else { " (finishReason=$finishReason)" }
                                         throw "Google streaming response contained thought summaries but no final response text$finishDetail."
                                     }
-                                    throw 'Google streaming response finished without response text or function calls.'
+                                    $finishReason = [string]$parseState.Candidate.finishReason
+                                    $finishDetail = if ([string]::IsNullOrWhiteSpace($finishReason)) { 'unspecified' } else { $finishReason }
+                                    throw "Google streaming response finished without response text or function calls (finishReason=$finishDetail)."
                                 }
 
                                 $requestStats.ErrorMessage = ''
@@ -533,11 +775,11 @@
                                 $apiErrorMessage = ''
                                 if ($null -ne $responseObject) {
                                     try { $status = [int]$responseObject.StatusCode } catch {}
-                                    try { [void][int]::TryParse([string]$responseObject.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                                    try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $responseObject) } catch {}
                                     try {
                                         $errorStream = $responseObject.GetResponseStream()
                                         if ($null -ne $errorStream) {
-                                            $errorReader = New-Object System.IO.StreamReader($errorStream)
+                                            $errorReader = New-Object System.IO.StreamReader($errorStream, [System.Text.Encoding]::UTF8)
                                             $errorBody = $errorReader.ReadToEnd()
                                             $errorReader.Dispose()
                                             $errorStream.Dispose()
@@ -573,11 +815,12 @@
                                         $failureMessage = [string]$baseException.Message
                                     }
                                 } catch {}
-                                if ($status -eq 0 -and $failureMessage -match '(?i)\((?<httpStatus>408|429|499|500|502|503|504)\)\s') {
+                                if ($status -eq 0 -and $failureMessage -match '(?i)\((?<httpStatus>408|409|429|499|500|502|503|504)\)(?:\s|:|$)') {
                                     $status = [int]$Matches['httpStatus']
                                 }
                                 $capacityExhausted = ($errorReason -match '(?i)MODEL_CAPACITY_EXHAUSTED') -or
-                                    ($errorBody -match '(?i)MODEL_CAPACITY_EXHAUSTED|error_number["\s:]+2010')
+                                    ($errorBody -match '(?i)MODEL_CAPACITY_EXHAUSTED|error_number["\s:]+2010') -or
+                                    ($failureMessage -match '(?i)MODEL_CAPACITY_EXHAUSTED|error_number["\s:]+2010')
                                 $requestStats.ErrorCode = $errorReason
                                 $diagnosticMessage = $apiErrorMessage
                                 if ([string]::IsNullOrWhiteSpace($diagnosticMessage)) {
@@ -588,6 +831,21 @@
                                     "HTTP $status $errorReason $diagnosticMessage"
                                 } else {
                                     $diagnosticMessage
+                                }
+                                $transportTimeout = ($status -eq 0 -and $failureMessage -match '(?i)timeout|timed out')
+                                if ($transportTimeout) {
+                                    $timeoutRetryCount++
+                                    if ($timeoutRetryCount -gt $maxTimeoutRetries) { throw $lastFailure }
+                                }
+
+                                $antigravityRotateText = "$errorReason $errorBody $failureMessage"
+                                $antigravityRotateReason = ($status -eq 429 -or
+                                    $status -eq 401 -or
+                                    $antigravityRotateText -match '(?i)\b(?:VALIDATION_REQUIRED|SUBSCRIPTION_REQUIRED|RESOURCE_EXHAUSTED|QUOTA_EXCEEDED|QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|RATE_LIMIT_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|NON_RETRYABLE_QUOTA_EXCEEDED|EXHAUSTED)\b' -or
+                                    $antigravityRotateText -match '(?i)exhausted your capacity|exhausted.*quota|quota.*exhausted|rate.?limit.*exceeded' -or
+                                    ($status -eq 403 -and $antigravityRotateText -match '(?i)VALIDATION_REQUIRED|SUBSCRIPTION_REQUIRED|RESOURCE_EXHAUSTED|QUOTA|RATE_LIMIT|INELIGIBLE|NOT_ELIGIBLE|UNSUPPORTED_CLIENT|VERIFY|TOS_VIOLATION'))
+                                if ($providerName -eq 'antigravity' -and $antigravityRotateReason -and $keyOffset -lt ($keyCount - 1)) {
+                                    break
                                 }
 
                                 if ($status -eq 429 -and $errorReason -match '(?i)BILLING_DISABLED') {
@@ -604,23 +862,23 @@
                                 if ($status -eq 403) { throw $lastFailure }
 
                                 $thoughtOnlyResponse = ($failureMessage -match '(?i)thought summaries but no final response text')
-                                if ($thoughtOnlyResponse -and $attempt -gt 0) { throw $lastFailure }
-                                # A capacity error is retried once, using Google's RetryInfo delay.
-                                if ($capacityExhausted -and $attempt -gt 0) { throw $lastFailure }
-                                $transient = ($thoughtOnlyResponse -and $attempt -eq 0) -or $capacityExhausted -or
-                                    ($status -in @(408,429,499,500,502,503,504)) -or
+                                $emptyStreamResponse = ($failureMessage -match '(?i)Google streaming response (?:finished without response text or function calls|ended without candidate content)')
+                                if (($thoughtOnlyResponse -or $emptyStreamResponse) -and $attempt -gt 0) {
+                                    if ($providerName -eq 'antigravity' -and $keyOffset -lt ($keyCount - 1)) { break }
+                                    throw $lastFailure
+                                }
+                                # Capacity exhaustion is a transient provider failure, not a one-retry special case.
+                                $transient = (($thoughtOnlyResponse -or $emptyStreamResponse) -and $attempt -eq 0) -or $capacityExhausted -or
+                                    ($status -in @(408,409,429,499,500,502,503,504)) -or
                                     ($status -eq 0 -and $failureMessage -match '(?i)timeout|connection reset|connection aborted|connection closed|underlying connection was closed|unable to read data from the transport connection|unexpected end|unexpected eof|unexpected error occurred on a receive|broken pipe|name resolution|forcibly closed|stream reset|goaway')
                                 if (-not $transient) { throw $lastFailure }
-                                if ($attempt -ge 3) {
+                                if ($attempt -ge $maxTransientRetries) {
+                                    # HTTP 503 / model-capacity errors are model-wide; rotating API keys cannot create model capacity.
+                                    if ($status -eq 503 -or $capacityExhausted) { throw $lastFailure }
                                     if ($keyOffset -lt ($keyCount - 1)) { break }
                                     throw $lastFailure
                                 }
-                                if ($retryAfter -gt 0) {
-                                    if ($retryAfter -gt 60) { throw "Google requested a retry delay of $retryAfter seconds; GEMMA will not block longer than 60 seconds. $lastFailure" }
-                                    $delay = $retryAfter
-                                } else {
-                                    $delay = [Math]::Min(8,[Math]::Pow(2,$attempt))
-                                }
+                                $delay = & $getRetryDelay $attempt $retryAfter
                                 Start-Sleep -Seconds ([int]$delay)
                             } finally {
                                 if ($null -ne $sseReader) { try { $sseReader.Dispose() } catch {} }
@@ -632,12 +890,60 @@
                     }
                     throw "Google streaming request failed with all available credentials. $lastFailure"
                 }
+                if ($providerName -eq 'antigravity') {
+                    $lastFailure = ''
+                    $keyCount = [int]$requestPayloadsByKey.Count
+                    for ($keyOffset = 0; $keyOffset -lt $keyCount; $keyOffset++) {
+                        for ($attempt = 0; $attempt -le $maxTransientRetries; $attempt++) {
+                            $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
+                            $requestStats.LastKeyIndex = $keyOffset
+                            $requestStats.KeyCount = $keyCount
+                            if (-not $requestStats.KeySlotsTried.Contains($keyOffset + 1)) { [void]$requestStats.KeySlotsTried.Add($keyOffset + 1) }
+                            try {
+                                return Invoke-RestMethod -Uri $u -Method Post -Headers $requestHeadersByKey[$keyOffset] -ContentType 'application/json; charset=utf-8' -Body $requestPayloadsByKey[$keyOffset] -TimeoutSec 180 -ErrorAction Stop
+                            } catch {
+                                $failure = $_; $response = $failure.Exception.Response; $status = 0; $retryAfter = 0; $bodyText = ''; $reason = ''
+                                if ($null -ne $response) {
+                                    & $captureProviderResponse $response
+                                    try { $status = [int]$response.StatusCode } catch {}
+                                    try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $response) } catch {}
+                                    try { $bodyText = & $getWorkerResponseBody $response } catch {}
+                                }
+                                $message = [string]$failure.Exception.Message
+                                $lastFailure = "HTTP $status $reason $message $bodyText"
+                                $transportTimeout = ($status -eq 0 -and $message -match '(?i)timeout|timed out')
+                                if ($transportTimeout) {
+                                    $timeoutRetryCount++
+                                    if ($timeoutRetryCount -gt $maxTimeoutRetries) { throw $lastFailure }
+                                }
+                                $rotateText = "$reason $bodyText $message"
+                                $rotateReason = ($status -eq 429 -or
+                                    $status -eq 401 -or
+                                    $rotateText -match '(?i)\b(?:VALIDATION_REQUIRED|SUBSCRIPTION_REQUIRED|RESOURCE_EXHAUSTED|QUOTA_EXCEEDED|QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|RATE_LIMIT_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|NON_RETRYABLE_QUOTA_EXCEEDED|EXHAUSTED)\b' -or
+                                    $rotateText -match '(?i)exhausted your capacity|exhausted.*quota|quota.*exhausted|rate.?limit.*exceeded' -or
+                                    ($status -eq 403 -and $rotateText -match '(?i)VALIDATION_REQUIRED|SUBSCRIPTION_REQUIRED|RESOURCE_EXHAUSTED|QUOTA|RATE_LIMIT|INELIGIBLE|NOT_ELIGIBLE|UNSUPPORTED_CLIENT|VERIFY|TOS_VIOLATION'))
+                                if ($rotateReason -and $keyOffset -lt ($keyCount - 1)) { break }
+                                if ($status -eq 429 -and $rotateText -match '(?i)BILLING_DISABLED') { throw $lastFailure }
+                                if ($status -eq 403) { throw $lastFailure }
+                                $transient = ($status -in @(0,408,409,429,500,502,503,504)) -or $message -match '(?i)timeout|temporarily unavailable|connection reset|connection closed|name resolution'
+                                if (-not $transient) { throw $lastFailure }
+                                if ($attempt -ge $maxTransientRetries) {
+                                    if ($keyOffset -lt ($keyCount - 1)) { break }
+                                    throw $lastFailure
+                                }
+                                $delay = & $getRetryDelay $attempt $retryAfter
+                                Start-Sleep -Seconds ([int]$delay)
+                            }
+                        }
+                    }
+                    throw "Google request failed with all available credentials. $lastFailure"
+                }
                 if ($providerName -eq 'gemini') {
                     $lastFailure = ''
                     for ($keyOffset = 0; $keyOffset -lt $keyPool.Count; $keyOffset++) {
                         $keyIndex = ($keyStart + $keyOffset) % $keyPool.Count
                         $keyHeaders = @{ 'x-goog-api-key' = [string]$keyPool[$keyIndex] }
-                        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                        for ($attempt = 0; $attempt -le $maxTransientRetries; $attempt++) {
                             $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
                             $requestStats.LastKeyIndex = $keyIndex
                             $requestStats.KeyCount = $keyPool.Count
@@ -650,14 +956,16 @@
                                 if ($null -ne $response) {
                                     & $captureProviderResponse $response
                                     try { $status = [int]$response.StatusCode } catch {}
-                                    try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
-                                    try {
-                                        $stream = $response.GetResponseStream()
-                                        if ($null -ne $stream) { $reader = New-Object System.IO.StreamReader($stream); $bodyText = $reader.ReadToEnd(); $reader.Dispose(); $stream.Dispose() }
-                                    } catch {}
+                                    try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $response) } catch {}
+                                    try { $bodyText = & $getWorkerResponseBody $response } catch {}
                                 }
                                 try { $parsedError = $bodyText | ConvertFrom-Json -ErrorAction Stop; $reason = [string]$parsedError.error.status } catch {}
                                 $lastFailure = "HTTP $status $reason $($failure.Exception.Message) $bodyText"
+                                $transportTimeout = ($status -eq 0 -and [string]$failure.Exception.Message -match '(?i)timeout|timed out')
+                                if ($transportTimeout) {
+                                    $timeoutRetryCount++
+                                    if ($timeoutRetryCount -gt $maxTimeoutRetries) { throw $lastFailure }
+                                }
                                 if ($status -eq 401 -or ($status -eq 403 -and ($reason -match '(?i)PERMISSION_DENIED|API_KEY_INVALID|API_KEY_SERVICE_BLOCKED' -or $bodyText -match '(?i)api.?key|permission denied'))) {
                                     if ($keyOffset -lt ($keyPool.Count - 1)) { break }
                                     throw $lastFailure
@@ -666,20 +974,344 @@
                                 if ($status -eq 429 -and $reason -match '(?i)BILLING_DISABLED|QUOTA_EXCEEDED|RESOURCE_EXHAUSTED') {
                                     if ($reason -match '(?i)BILLING_DISABLED') { throw $lastFailure }
                                 }
-                                $transient = ($status -in @(0,408,429,500,502,503,504)) -or ([string]$failure.Exception.Message -match '(?i)timeout|connection reset|connection closed|name resolution')
+                                $transient = ($status -in @(0,408,409,429,500,502,503,504)) -or ([string]$failure.Exception.Message -match '(?i)timeout|connection reset|connection closed|name resolution')
                                 if (-not $transient) { throw $lastFailure }
-                                if ($attempt -ge 2) {
+                                if ($attempt -ge $maxTransientRetries) {
+                                    if ($status -eq 503 -or $bodyText -match '(?i)MODEL_CAPACITY_EXHAUSTED') { throw $lastFailure }
                                     if ($keyOffset -lt ($keyPool.Count - 1)) { break }
                                     throw $lastFailure
                                 }
-                                if ($retryAfter -gt 0) { if ($retryAfter -gt 60) { throw "Gemini Retry-After is $retryAfter seconds; deferring request. $lastFailure" }; $delay = $retryAfter }
-                                else { $delay = [Math]::Min(8,[Math]::Pow(2,$attempt)) }
+                                $delay = & $getRetryDelay $attempt $retryAfter
                                 Start-Sleep -Seconds ([int]$delay)
                             }
                         }
                     }
                     throw "Gemini request failed with all configured API keys. $lastFailure"
                 }
+                if ($providerName -eq 'groq' -or $providerName -eq 'nvidia' -or $providerName -eq 'proxy') {
+                    $lastFailure = ''
+                    $groqReplayState = @{ Text = ''; ReplayLimit = 0; ReplayOffset = 0 }
+                    $emitGroqText = {
+                        param([string]$Value)
+                        if ([string]::IsNullOrEmpty($Value)) { return }
+                        if ($groqReplayState.ReplayLimit -gt 0 -and $groqReplayState.ReplayOffset -lt $groqReplayState.ReplayLimit) {
+                            $matched = 0
+                            while ($matched -lt $Value.Length -and
+                                   $groqReplayState.ReplayOffset -lt $groqReplayState.ReplayLimit -and
+                                   $Value[$matched] -ceq $groqReplayState.Text[$groqReplayState.ReplayOffset]) {
+                                $matched++
+                                $groqReplayState.ReplayOffset++
+                            }
+                            if ($matched -gt 0) { $Value = $Value.Substring($matched) }
+                            if ($Value.Length -gt 0 -and $groqReplayState.ReplayOffset -lt $groqReplayState.ReplayLimit) {
+                                $groqReplayState.ReplayOffset = $groqReplayState.ReplayLimit
+                            }
+                        }
+                        if (-not [string]::IsNullOrEmpty($Value)) {
+                            $groqReplayState.Text += $Value
+                            $streamState.TextStarted = $true
+                            $streamQueue.Enqueue($Value)
+                        }
+                    }
+
+                    for ($keyOffset = 0; $keyOffset -lt $keyPool.Count; $keyOffset++) {
+                        $keyIndex = ($keyStart + $keyOffset) % $keyPool.Count
+                        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                            $requestStats.ErrorCode = ''
+                            $requestStats.ErrorType = ''
+                            $requestStats.ErrorMessage = ''
+                            if ($groqReplayState.Text.Length -gt 0) {
+                                $groqReplayState.ReplayLimit = $groqReplayState.Text.Length
+                                $groqReplayState.ReplayOffset = 0
+                            }
+                            $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
+                            $requestStats.LastKeyIndex = $keyIndex
+                            $requestStats.KeyCount = $keyPool.Count
+                            if (-not $requestStats.KeySlotsTried.Contains($keyIndex + 1)) {
+                                [void]$requestStats.KeySlotsTried.Add($keyIndex + 1)
+                            }
+
+                            $httpRequest = $null
+                            $httpResponse = $null
+                            $errorResponse = $null
+                            $responseReader = $null
+                            try {
+                                $httpRequest = [System.Net.HttpWebRequest]::Create($u)
+                                $httpRequest.Method = 'POST'
+                                $httpRequest.ContentType = 'application/json; charset=utf-8'
+                                if ($streamResponses) { $httpRequest.Accept = 'text/event-stream' }
+                                else { $httpRequest.Accept = 'application/json' }
+                                $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
+                                $httpRequest.Timeout = 180000
+                                $httpRequest.ReadWriteTimeout = 180000
+                                $httpRequest.ContentLength = [long]$b.Length
+                                if ($streamResponses) {
+                                    $httpRequest.AllowReadStreamBuffering = $false
+                                    $streamState.Request = $httpRequest
+                                }
+
+                                $requestStream = $httpRequest.GetRequestStream()
+                                try { $requestStream.Write($b,0,$b.Length) }
+                                finally { $requestStream.Dispose() }
+
+                                $httpResponse = $httpRequest.GetResponse()
+                                & $captureProviderResponse $httpResponse
+                                $responseStream = $httpResponse.GetResponseStream()
+                                $responseReader = New-Object System.IO.StreamReader($responseStream,[System.Text.Encoding]::UTF8,$true)
+
+                                if (-not $streamResponses) {
+                                    $responseText = $responseReader.ReadToEnd()
+                                    $successResponse = $responseText | ConvertFrom-Json -ErrorAction Stop
+                                    if ($null -ne $successResponse.error) {
+                                        $requestStats.ErrorCode = [string]$successResponse.error.code
+                                        $requestStats.ErrorType = [string]$successResponse.error.type
+                                        $requestStats.ErrorMessage = [string]$successResponse.error.message
+                                        throw ($providerLabelForWorker + ' Chat Completions request failed: ' + [string]$requestStats.ErrorMessage)
+                                    }
+                                    if ($null -eq $successResponse.choices -or @($successResponse.choices).Count -eq 0) {
+                                        throw ($providerLabelForWorker + ' returned no Chat Completions choices.')
+                                    }
+                                    return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru)
+                                }
+
+                                $eventData = New-Object 'System.Collections.Generic.List[string]'
+                                $chatState = @{
+                                    Id = ''
+                                    Model = ''
+                                    Created = 0
+                                    Content = ''
+                                    Reasoning = ''
+                                    FinishReason = ''
+                                    Usage = $null
+                                    ToolCalls = @{}
+                                    Done = $false
+                                }
+                                while (($sseLine = $responseReader.ReadLine()) -ne $null) {
+                                    if ($sseLine.Length -eq 0) {
+                                        if ($eventData.Count -eq 0) { continue }
+                                        $eventJson = [string]::Join("`n",$eventData.ToArray())
+                                        $eventData.Clear()
+                                        if ([string]::IsNullOrWhiteSpace($eventJson)) { continue }
+                                        if ($eventJson -eq '[DONE]') {
+                                            $chatState.Done = $true
+                                            break
+                                        }
+                                        try { $chunk = $eventJson | ConvertFrom-Json -ErrorAction Stop }
+                                        catch { throw "$providerLabelForWorker returned malformed Chat Completions SSE data: $($_.Exception.Message)" }
+
+                                        if ($null -ne $chunk.error) {
+                                            $requestStats.ErrorCode = [string]$chunk.error.code
+                                            $requestStats.ErrorType = [string]$chunk.error.type
+                                            $requestStats.ErrorMessage = [string]$chunk.error.message
+                                            throw ($providerLabelForWorker + ' Chat Completions stream failed: ' + [string]$requestStats.ErrorMessage)
+                                        }
+                                        if ($null -ne $chunk.id) { $chatState.Id = [string]$chunk.id }
+                                        if ($null -ne $chunk.model) { $chatState.Model = [string]$chunk.model }
+                                        if ($null -ne $chunk.created) { $chatState.Created = [long]$chunk.created }
+                                        if ($null -ne $chunk.usage) { $chatState.Usage = $chunk.usage }
+
+                                        foreach ($choice in @($chunk.choices)) {
+                                            if ($null -ne $choice.finish_reason) { $chatState.FinishReason = [string]$choice.finish_reason }
+                                            $delta = $choice.delta
+                                            if ($null -eq $delta) { continue }
+                                            if (-not [string]::IsNullOrEmpty([string]$delta.content)) {
+                                                $deltaText = [string]$delta.content
+                                                $chatState.Content += $deltaText
+                                                & $emitGroqText $deltaText
+                                            }
+                                            if (-not [string]::IsNullOrEmpty([string]$delta.reasoning)) {
+                                                $chatState.Reasoning += [string]$delta.reasoning
+                                            }
+                                            if (-not [string]::IsNullOrEmpty([string]$delta.reasoning_content)) {
+                                                $chatState.Reasoning += [string]$delta.reasoning_content
+                                            }
+                                            foreach ($toolDelta in @($delta.tool_calls)) {
+                                                # Text chunks commonly omit tool_calls. In PowerShell @($null)
+                                                # is a one-item array, so discard that null delta explicitly.
+                                                if ($null -eq $toolDelta) { continue }
+                                                $toolIndex = 0
+                                                if ($null -ne $toolDelta.index) { $toolIndex = [int]$toolDelta.index }
+                                                if (-not $chatState.ToolCalls.ContainsKey($toolIndex)) {
+                                                    $chatState.ToolCalls[$toolIndex] = @{
+                                                        id = ''
+                                                        type = 'function'
+                                                        name = ''
+                                                        arguments = ''
+                                                    }
+                                                }
+                                                $toolState = $chatState.ToolCalls[$toolIndex]
+                                                if (-not [string]::IsNullOrWhiteSpace([string]$toolDelta.id)) { $toolState.id = [string]$toolDelta.id }
+                                                if (-not [string]::IsNullOrWhiteSpace([string]$toolDelta.type)) { $toolState.type = [string]$toolDelta.type }
+                                                if ($null -ne $toolDelta.function) {
+                                                    if (-not [string]::IsNullOrWhiteSpace([string]$toolDelta.function.name)) {
+                                                        $toolState.name += [string]$toolDelta.function.name
+                                                    }
+                                                    if ($null -ne $toolDelta.function.arguments) {
+                                                        $toolState.arguments += [string]$toolDelta.function.arguments
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } elseif ($sseLine.StartsWith('data:')) {
+                                        $dataLine = $sseLine.Substring(5).TrimStart()
+                                        if ($dataLine -eq '[DONE]') {
+                                            $chatState.Done = $true
+                                            break
+                                        }
+                                        [void]$eventData.Add($dataLine)
+                                    }
+                                }
+
+                                if (-not $chatState.Done) {
+                                    throw ($providerLabelForWorker + ' Chat Completions stream ended before [DONE].')
+                                }
+
+                                $toolCalls = @(
+                                    foreach ($toolIndex in @($chatState.ToolCalls.Keys | Sort-Object { [int]$_ })) {
+                                        $toolState = $chatState.ToolCalls[$toolIndex]
+                                        $syntheticToolId = [string]$toolState.id
+                                        if (-not $syntheticToolId) { $syntheticToolId = 'call_' + [string]$toolIndex }
+                                        [pscustomobject]@{
+                                            id = $syntheticToolId
+                                            type = [string]$toolState.type
+                                            function = [pscustomobject]@{
+                                                name = [string]$toolState.name
+                                                arguments = [string]$toolState.arguments
+                                            }
+                                        }
+                                    }
+                                )
+                                $successResponse = [pscustomobject]@{
+                                    id = [string]$chatState.Id
+                                    model = [string]$chatState.Model
+                                    created = [long]$chatState.Created
+                                    choices = @([pscustomobject]@{
+                                        index = 0
+                                        finish_reason = [string]$chatState.FinishReason
+                                        message = [pscustomobject]@{
+                                            role = 'assistant'
+                                            content = [string]$chatState.Content
+                                            reasoning = [string]$chatState.Reasoning
+                                            tool_calls = @($toolCalls)
+                                        }
+                                    })
+                                    usage = $chatState.Usage
+                                }
+                                return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru)
+                            } catch {
+                                $failure = $_
+                                $response = $failure.Exception.Response
+                                if ($null -eq $response) {
+                                    # HttpWebRequest.GetResponse() nests WebException under MethodInvocationException.
+                                    $exceptionCursor = $failure.Exception
+                                    while ($null -ne $exceptionCursor -and $null -eq $response) {
+                                        try { $response = $exceptionCursor.Response } catch {}
+                                        if ($null -eq $response) {
+                                            try { $exceptionCursor = $exceptionCursor.InnerException } catch { $exceptionCursor = $null }
+                                        }
+                                    }
+                                }
+                                if ($null -ne $response) { $errorResponse = $response }
+                                if ($null -eq $response -and $null -ne $httpResponse) { $response = $httpResponse }
+                                $status = 0
+                                $retryAfter = 0
+                                $errorBody = ''
+                                if ($null -ne $response) {
+                                    try { $status = [int]$response.StatusCode } catch {}
+                                    $requestStats.HttpStatus = $status
+                                    try { & $captureProviderResponse $response } catch {}
+                                    try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $response) } catch {}
+                                    try {
+                                        if ($null -ne $response) {
+                                            $errorStream = $response.GetResponseStream()
+                                            if ($null -ne $errorStream) {
+                                                $errorReader = New-Object System.IO.StreamReader($errorStream, [System.Text.Encoding]::UTF8)
+                                                $errorBody = $errorReader.ReadToEnd()
+                                                $errorReader.Dispose()
+                                                $errorStream.Dispose()
+                                            }
+                                        }
+                                    } catch {}
+                                }
+
+                                try {
+                                    $errorObject = $errorBody | ConvertFrom-Json -ErrorAction Stop
+                                    if ([string]::IsNullOrWhiteSpace([string]$requestStats.ErrorCode)) {
+                                        $requestStats.ErrorCode = [string]$errorObject.error.code
+                                    }
+                                    if ([string]::IsNullOrWhiteSpace([string]$requestStats.ErrorType)) {
+                                        $requestStats.ErrorType = [string]$errorObject.error.type
+                                    }
+                                    if ([string]::IsNullOrWhiteSpace([string]$requestStats.ErrorMessage)) {
+                                        $requestStats.ErrorMessage = [string]$errorObject.error.message
+                                    }
+                                } catch {}
+
+                                $errorCode = [string]$requestStats.ErrorCode
+                                $errorType = [string]$requestStats.ErrorType
+                                $errorMessage = [string]$requestStats.ErrorMessage
+                                if ([string]::IsNullOrWhiteSpace($errorMessage)) { $errorMessage = [string]$failure.Exception.Message }
+                                if ([string]::IsNullOrWhiteSpace($errorCode)) {
+                                    if ($errorMessage -match '(?i)rate limit|tokens per minute|requests per minute') {
+                                        $errorCode = 'rate_limit_exceeded'
+                                    } elseif ($errorMessage -match '(?i)invalid api key|incorrect api key') {
+                                        $errorCode = 'invalid_api_key'
+                                    }
+                                    $requestStats.ErrorCode = $errorCode
+                                }
+                                if ([string]::IsNullOrWhiteSpace([string]$requestStats.ErrorMessage)) {
+                                    $requestStats.ErrorMessage = $errorMessage
+                                }
+                                $lastFailure = "HTTP $status $errorCode $errorMessage $errorBody"
+
+                                # Never replay a Groq generation after visible text was emitted.
+                                # A stream can lose its terminal [DONE] marker after delivering a
+                                # complete-looking answer; retrying then bills another generation
+                                # and prints a second greeting. Preserve the partial answer and stop.
+                                if ($groqReplayState.Text.Length -gt 0) {
+                                    throw "Groq stream was interrupted after emitting text; automatic retry suppressed to prevent duplicate generations. $lastFailure"
+                                }
+
+                                # A 429 is a provider-wide rate-limit signal in many cases. Do not
+                                # hammer Groq with retries or rotate through keys in a tight loop.
+                                if ($status -eq 429) {
+                                    throw "Groq rate limit reached (HTTP 429); automatic retries and key rotation are disabled. $lastFailure"
+                                }
+
+                                $rotateKey = ($keyRotationErrorCodes -contains $errorCode.ToLowerInvariant()) -or
+                                    ($keyRotationErrorCodes -contains $errorType.ToLowerInvariant()) -or
+                                    ($status -eq 401) -or
+                                    ($status -eq 403 -and ($errorMessage -match '(?i)api.?key|permission denied'))
+                                if ($rotateKey) {
+                                    if ($keyOffset -lt ($keyPool.Count - 1)) { break }
+                                    throw $lastFailure
+                                }
+                                $transient = ($status -in @(0,408,409,429,500,502,503,504)) -or
+                                    ($errorMessage -match '(?i)timeout|connection reset|connection closed|name resolution|stream ended before \[DONE\]')
+                                if (-not $transient) { throw $lastFailure }
+                                if ($attempt -ge 2) {
+                                    if ($keyOffset -lt ($keyPool.Count - 1)) { break }
+                                    throw $lastFailure
+                                }
+                                if ($retryAfter -gt 0) {
+                                    if ($retryAfter -gt 60) { throw "Groq Retry-After is $retryAfter seconds; deferring request. $lastFailure" }
+                                    $delay = $retryAfter
+                                } else {
+                                    $delay = [Math]::Min(8,[Math]::Pow(2,$attempt))
+                                }
+                                Start-Sleep -Seconds ([int]$delay)
+                            } finally {
+                                if ($null -ne $responseReader) { try { $responseReader.Dispose() } catch {} }
+                                if ($null -ne $httpResponse) { try { $httpResponse.Close() } catch {} }
+                                if ($null -ne $errorResponse -and $null -eq $httpResponse) { try { $errorResponse.Close() } catch {} }
+                                if ($null -ne $httpRequest) { try { $httpRequest.Abort() } catch {} }
+                                if ($null -ne $streamState) { $streamState.Request = $null }
+                            }
+                        }
+                    }
+                    throw "Groq request failed with all configured API keys. $lastFailure"
+                }
+
                 if ($providerName -eq 'openai') {
                     $lastFailure = ''
                     $openAIReplayState = @{ Text = ''; ReplayLimit = 0; ReplayOffset = 0 }
@@ -867,6 +1499,16 @@
                             } catch {
                                 $failure = $_
                                 $response = $failure.Exception.Response
+                                if ($null -eq $response) {
+                                    # HttpWebRequest.GetResponse() nests WebException under MethodInvocationException.
+                                    $exceptionCursor = $failure.Exception
+                                    while ($null -ne $exceptionCursor -and $null -eq $response) {
+                                        try { $response = $exceptionCursor.Response } catch {}
+                                        if ($null -eq $response) {
+                                            try { $exceptionCursor = $exceptionCursor.InnerException } catch { $exceptionCursor = $null }
+                                        }
+                                    }
+                                }
                                 if ($null -eq $response -and $null -ne $httpResponse) { $response = $httpResponse }
                                 $status = 0; $retryAfter = 0; $errorCode = ''; $errorBody = ''
                                 if ($null -ne $response) {
@@ -875,12 +1517,12 @@
                                     try {
                                         & $captureProviderResponse $response
                                     } catch {}
-                                    try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                                    try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $response) } catch {}
                                     try {
-                                        if ($null -ne $failure.Exception.Response) {
+                                        if ($null -ne $response) {
                                             $errorStream = $response.GetResponseStream()
                                             if ($null -ne $errorStream) {
-                                                $errorReader = New-Object System.IO.StreamReader($errorStream)
+                                                $errorReader = New-Object System.IO.StreamReader($errorStream, [System.Text.Encoding]::UTF8)
                                                 $errorBody = $errorReader.ReadToEnd()
                                                 $errorReader.Dispose(); $errorStream.Dispose()
                                             }
@@ -956,7 +1598,7 @@
                     }
                     throw "OpenAI request failed with all configured API keys. $lastFailure"
                 }
-                for ($attempt = 0; $attempt -lt 4; $attempt++) {
+                for ($attempt = 0; $attempt -le $maxTransientRetries; $attempt++) {
                     $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
                     try { return Invoke-RestMethod -Uri $u -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 180 -ErrorAction Stop }
                     catch {
@@ -964,16 +1606,21 @@
                         if ($null -ne $response) {
                             & $captureProviderResponse $response
                             try { $status = [int]$response.StatusCode } catch {}
-                            try { [void][int]::TryParse([string]$response.Headers['Retry-After'],[ref]$retryAfter) } catch {}
+                            try { $retryAfter = & $parseRetryAfterHeader (& $getWorkerRetryAfterHeader $response) } catch {}
                         }
                         $message = [string]$failure.Exception.Message
-                        $transient = ($status -in @(408,429,500,502,503,504)) -or ($message -match '(?i)timeout|temporarily unavailable|connection reset|connection closed|name resolution')
-                        if (-not $transient -or $attempt -ge 3) { throw }
-                        if ($retryAfter -gt 0) { $delay = [Math]::Min(30,$retryAfter) } else { $delay = [Math]::Min(12,2 * [Math]::Pow(2,$attempt)) }
+                        $transportTimeout = ($status -eq 0 -and $message -match '(?i)timeout|timed out')
+                        if ($transportTimeout) {
+                            $timeoutRetryCount++
+                            if ($timeoutRetryCount -gt $maxTimeoutRetries) { throw }
+                        }
+                        $transient = ($status -in @(408,409,429,500,502,503,504)) -or ($message -match '(?i)timeout|temporarily unavailable|connection reset|connection closed|name resolution')
+                        if (-not $transient -or $attempt -ge $maxTransientRetries) { throw }
+                        $delay = & $getRetryDelay $attempt $retryAfter
                         Start-Sleep -Seconds ([int]$delay)
                     }
                 }
-            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAIResponses).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($script:OpenAIKeyRotationErrorCodes))
+            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAICompatible).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($requestKeyRotationErrorCodes)).AddArgument([int]$MIRA_MAX_TRANSIENT_RETRIES).AddArgument([int]$MIRA_RETRY_BASE_DELAY_SECONDS).AddArgument([int]$MIRA_RETRY_MAX_DELAY_SECONDS).AddArgument([int]$MIRA_MAX_RETRY_AFTER_SECONDS).AddArgument([int]$MIRA_MAX_TIMEOUT_RETRIES).AddArgument(@($requestPayloadsByKey)).AddArgument(@($requestHeadersByKey))
             $asyncResult = $powershell.BeginInvoke()
 
             $cancelled = $false
@@ -986,46 +1633,15 @@
                 HasOutput = $false
                 LastChar = [char]0
                 CommandMode = [bool]$script:CommandMode
-                ShowFrame = (-not $script:CommandMode -and -not $script:OneShot)
-                HeaderDrawn = $false
-                HeaderLeft = 0
-                HeaderTop = -1
+                ShowStatus = (-not $script:CommandMode -and -not $script:OneShot)
             }
-            $writeStreamFrameHeader = {
-                if (-not $streamDisplayState.ShowFrame -or $streamDisplayState.HeaderDrawn) { return }
-
-                # Clear the request spinner, then put the frame header above
-                # the first visible streamed text (the old non-streaming layout).
-                Write-Host (" " * 60) -NoNewline
-                Write-Host ([string][char]13) -NoNewline
-
-                try { $frameWidth = [Console]::WindowWidth }
-                catch { $frameWidth = $Host.UI.RawUI.WindowWidth }
-                if ($frameWidth -le 10) { $frameWidth = 80 }
-                $headerWidth = [Math]::Max(1,$frameWidth - 1)
-                $headerElapsed = ([Math]::Round($turnStopwatch.Elapsed.TotalSeconds,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)
-                $headerLeft = ([string][char]0x250C) + ([string][char]0x2500 * 2) + ' ' + $headerElapsed + 's'
-                $headerModel = [string]$script:MODEL
-                $headerRight = 'STREAMING'
-                $headerFixed = $headerLeft.Length + $headerRight.Length + 2
-                $headerMaxModel = [Math]::Max(1,$headerWidth - $headerFixed - 2)
-                if ($headerModel.Length -gt $headerMaxModel) {
-                    if ($headerMaxModel -gt 3) { $headerModel = $headerModel.Substring(0,$headerMaxModel - 3) + '...' }
-                    else { $headerModel = $headerModel.Substring(0,$headerMaxModel) }
-                }
-                $headerGap = $headerWidth - $headerLeft.Length - $headerModel.Length - $headerRight.Length - 2
-                if ($headerGap -lt 1) { $headerGap = 1 }
-                $headerLine = $headerLeft + (' ' * $headerGap) + $headerModel + '  ' + $headerRight
-                if ($headerLine.Length -gt $headerWidth) { $headerLine = $headerLine.Substring(0,$headerWidth) }
-
-                try {
-                    $streamDisplayState.HeaderLeft = [Console]::CursorLeft
-                    $streamDisplayState.HeaderTop = [Console]::CursorTop
-                } catch {
-                    $streamDisplayState.HeaderTop = -1
-                }
-                Write-Host $headerLine -ForegroundColor DarkGray
-                $streamDisplayState.HeaderDrawn = $true
+            $prepareStreamBody = {
+                # Clear the live spinner once. Stream output and completion status
+                # are append-only; do not seek back into console scrollback.
+                try { $clearWidth = [Math]::Max(1,[Console]::WindowWidth - 1) }
+                catch { $clearWidth = 59 }
+                [Console]::Write(([string][char]13) + (' ' * $clearWidth) + [string][char]13)
+                [Console]::Out.Flush()
             }
             $writeStreamChunk = {
                 param([string]$Chunk)
@@ -1034,7 +1650,7 @@
                 $streamDisplayState.OutputText += $Chunk
                 if ($streamDisplayState.Mode -eq 'delta') {
                     if (-not $streamDisplayState.HasOutput) {
-                        & $writeStreamFrameHeader
+                        & $prepareStreamBody
                         $streamDisplayState.HasOutput = $true
                     }
                     if ($streamDisplayState.CommandMode) {
@@ -1052,7 +1668,7 @@
                     $completeLine = $streamDisplayState.LineBuffer.Substring(0,$newlineIndex + 1)
                     $streamDisplayState.LineBuffer = $streamDisplayState.LineBuffer.Substring($newlineIndex + 1)
                     if (-not $streamDisplayState.HasOutput) {
-                        & $writeStreamFrameHeader
+                        & $prepareStreamBody
                         $streamDisplayState.HasOutput = $true
                     }
                     if ($streamDisplayState.CommandMode) {
@@ -1080,13 +1696,17 @@
                         Write-Host "`rStopping request...                                           " -NoNewline -ForegroundColor Yellow
                         try { $powershell.Stop() } catch {}
                         break
+                    } else {
+                        [void](Add-GemmaTypeAheadKey -Key $key)
                     }
                 }
 
                 if (-not $streamDisplayState.HasOutput) {
-                    $frame = $frames[$i % $frames.Length]
-                    $elapsed = [int]$sw.ElapsedMilliseconds
-                    Write-Host "`r$frame  $([math]::Round($elapsed/1000, 1))s " -NoNewline -ForegroundColor DarkGray
+                    if (-not $script:GemmaSuppressConsoleOutput) {
+                        $frame = $frames[$i % $frames.Length]
+                        $elapsed = [int]$sw.ElapsedMilliseconds
+                        Write-Host "`r$frame  $([math]::Round($elapsed/1000, 1))s " -NoNewline -ForegroundColor DarkGray
+                    }
                     $i++
                 }
                 if ($streamDisplayState.HasOutput) { Start-Sleep -Milliseconds 25 }
@@ -1103,7 +1723,7 @@
                 $streamDisplayState.Mode -eq 'line' -and
                 $streamDisplayState.LineBuffer.Length -gt 0) {
                 if (-not $streamDisplayState.HasOutput) {
-                    & $writeStreamFrameHeader
+                    & $prepareStreamBody
                     $streamDisplayState.HasOutput = $true
                 }
                 $remainingLine = $streamDisplayState.LineBuffer
@@ -1135,11 +1755,17 @@
                 catch [Management.Automation.PipelineStoppedException] {}
                 catch {}
 
-                Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
-
-                Write-Host "`r" -NoNewline
-                Write-Host (" " * 60) -NoNewline
-                Write-Host "`r[Request cancelled]" -ForegroundColor Yellow
+                if ($toolExchangeCommitted -or $turnSearchResultsAttached) {
+                    Add-GemmaRetainedTurnNote -History $Contents -Message 'GEMMA execution note: the request was interrupted after the Search/tool results recorded above. Those results are retained. Do not repeat completed local commands unless the user explicitly asks.'
+                    Write-Host "`r" -NoNewline
+                    Write-Host (" " * 60) -NoNewline
+                    Write-Host "`r[Request cancelled; completed results retained]" -ForegroundColor Yellow
+                } else {
+                    Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+                    Write-Host "`r" -NoNewline
+                    Write-Host (" " * 60) -NoNewline
+                    Write-Host "`r[Request cancelled]" -ForegroundColor Yellow
+                }
 
                 $toolLoop = $false
                 break
@@ -1162,6 +1788,10 @@
             if ($null -eq $endInvokeFailure -and $streamGoogle -and $null -ne $streamState.Response) {
                 $response = $streamState.Response
             }
+            if ($null -eq $endInvokeFailure -and -not ($streamGoogle -and $null -ne $streamState.Response)) {
+                $responseItems = @($response)
+                $response = if ($responseItems.Count -gt 0) { $responseItems[$responseItems.Count - 1] } else { $null }
+            }
             $hasRunspaceError = ($null -ne $endInvokeFailure -or $powershell.Streams.Error.Count -gt 0)
             $runspaceErrors = @($powershell.Streams.Error)
 
@@ -1169,6 +1799,9 @@
                 if ($usingOpenAI -and $requestApiKeys.Count -gt 1 -and
                     $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
                     $script:MiraOpenAIApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                } elseif ($usingGroq -and $requestApiKeys.Count -gt 1 -and
+                    $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
+                    $script:MiraGroqApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
                 } elseif ($requestProviderName -eq 'gemini' -and $requestApiKeys.Count -gt 1 -and
                     $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
                     $script:MiraGeminiApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
@@ -1197,13 +1830,13 @@
                             $failureStatus = [int]$responseObject.StatusCode
                             $failureStream = $responseObject.GetResponseStream()
                             if ($null -ne $failureStream) {
-                                $failureReader = New-Object System.IO.StreamReader($failureStream)
+                                $failureReader = New-Object System.IO.StreamReader($failureStream, [System.Text.Encoding]::UTF8)
                                 $failureBody = $failureReader.ReadToEnd()
                                 $failureReader.Dispose()
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingGroq) { 'Groq' } elseif ($usingNvidia) { 'NVIDIA' } elseif ($usingProxyClient) { 'Local Proxy' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1213,7 +1846,7 @@
                         throw "$requestProviderLabel request failed with HTTP $failureStatus."
                     }
 
-                    if (($usingOpenAI -or $streamGoogle) -and $runspaceErrors.Count -gt 0) {
+                    if (($usingOpenAICompatible -or $streamGoogle) -and $runspaceErrors.Count -gt 0) {
                         $workerError = [string]$runspaceErrors[$runspaceErrors.Count - 1].Exception.Message
                         if ($streamGoogle -and [int]$requestStats.HttpStatus -gt 0 -and
                             -not [string]::IsNullOrWhiteSpace([string]$requestStats.ErrorMessage)) {
@@ -1221,7 +1854,7 @@
                             throw "$workerLabel streaming failure (HTTP $([int]$requestStats.HttpStatus)): $([string]$requestStats.ErrorMessage)"
                         }
                         if (-not [string]::IsNullOrWhiteSpace($workerError)) {
-                            $workerLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } else { 'Gemini' }
+                            $workerLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingGroq) { 'Groq' } elseif ($usingNvidia) { 'NVIDIA' } elseif ($usingProxyClient) { 'Local Proxy' } else { 'Gemini' }
                             throw "$workerLabel API Failure: $workerError"
                         }
                     }
@@ -1249,7 +1882,7 @@
                     try {
                         $stream = $webResp.GetResponseStream()
                         if ($stream) {
-                            $reader = New-Object System.IO.StreamReader($stream)
+                            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
                             $body = $reader.ReadToEnd()
                             $reader.Close(); $stream.Close()
                         }
@@ -1304,6 +1937,27 @@
                 } else {
                     $response = ConvertFrom-GemmaOpenAIResponse -OpenAIResponse $response
                 }
+            } elseif ($usingGroq) {
+                $usedKeyIndex = $requestKeyIndex
+                if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
+                $script:MiraGroqApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $requestStats.LastKeyIndex = $usedKeyIndex
+                $requestStats.KeyCount = $requestApiKeys.Count
+                $response = ConvertFrom-GemmaOpenAIResponse -OpenAIResponse $response
+            } elseif ($usingNvidia) {
+                $usedKeyIndex = $requestKeyIndex
+                if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
+                $script:MiraNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $requestStats.LastKeyIndex = $usedKeyIndex
+                $requestStats.KeyCount = $requestApiKeys.Count
+                $response = ConvertFrom-GemmaOpenAIResponse -OpenAIResponse $response
+            } elseif ($usingProxyClient) {
+                $usedKeyIndex = $requestKeyIndex
+                if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
+                $script:MiraProxyClientKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $requestStats.LastKeyIndex = $usedKeyIndex
+                $requestStats.KeyCount = $requestApiKeys.Count
+                $response = ConvertFrom-GemmaOpenAIResponse -OpenAIResponse $response
             } elseif ($requestProviderName -eq 'gemini') {
                 $usedKeyIndex = $requestKeyIndex
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
@@ -1334,7 +1988,12 @@
 
             if ($null -eq $response.candidates -or @($response.candidates).Count -eq 0) {
                 $candidateFailureCode = 'NO_CANDIDATES'
-                $candidateFailureMessage = 'Google returned no candidates. Possible safety filter block or malformed request context.'
+                $candidateFailureMessage = 'Google returned no candidates and supplied no prompt-level block metadata. Check the request context and model response.'
+                $blockDiagnostic = Get-GemmaGoogleBlockDiagnostic -Response $response
+                if ($blockDiagnostic.Blocked) {
+                    $candidateFailureCode = [string]$blockDiagnostic.Code
+                    $candidateFailureMessage = [string]$blockDiagnostic.Message
+                }
                 if ($null -ne $response.error) {
                     $candidateFailureCode = if ($null -ne $response.error.code) { [string]$response.error.code } else { 'GOOGLE_API_ERROR' }
                     $candidateFailureMessage = [string]$response.error.message
@@ -1364,10 +2023,17 @@
                 $hasContentParts = $true
             }
             if (-not $hasContentParts) {
-                $reason = [string]$response.candidates[0].finishReason
-                $failureReason = if ([string]::IsNullOrWhiteSpace($reason)) { 'unspecified (Google omitted finishReason)' } else { $reason }
-                $candidateFailureMessage = "Google returned no response text or function calls (finishReason: $failureReason)."
-                Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -InputTokens $roundPromptTokens -OutputTokens $roundCompletionTokens -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode 'EMPTY_CANDIDATE_CONTENT' -ErrorMessage $candidateFailureMessage
+                $blockDiagnostic = Get-GemmaGoogleBlockDiagnostic -Response $response
+                if ($blockDiagnostic.Blocked) {
+                    $candidateFailureCode = [string]$blockDiagnostic.Code
+                    $candidateFailureMessage = [string]$blockDiagnostic.Message
+                } else {
+                    $reason = [string]$response.candidates[0].finishReason
+                    $failureReason = if ([string]::IsNullOrWhiteSpace($reason)) { 'unspecified (Google omitted finishReason)' } else { $reason }
+                    $candidateFailureCode = 'EMPTY_CANDIDATE_CONTENT'
+                    $candidateFailureMessage = "Google returned no response text or function calls (finishReason: $failureReason)."
+                }
+                Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -InputTokens $roundPromptTokens -OutputTokens $roundCompletionTokens -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode $candidateFailureCode -ErrorMessage $candidateFailureMessage
                 throw $candidateFailureMessage
             }
 
@@ -1382,6 +2048,14 @@
             )
 
             if ($functionCalls.Count -gt 0) {
+                if (-not $unlimitedTools -and $functionCalls.Count -gt $MIRA_MAX_TOOL_CALLS_PER_RESPONSE) {
+                    throw "Model returned $($functionCalls.Count) tool calls in one response; limit is $MIRA_MAX_TOOL_CALLS_PER_RESPONSE. No command from this batch was executed."
+                }
+                if (-not $unlimitedTools -and (($turnToolCallCount + $functionCalls.Count) -gt $MIRA_MAX_TOOL_CALLS_PER_TURN)) {
+                    throw "Tool-call limit for this turn ($MIRA_MAX_TOOL_CALLS_PER_TURN) would be exceeded. No command from this batch was executed."
+                }
+                $turnToolCallCount += $functionCalls.Count
+
                 $modelToolTurn = @{
                     role  = "model"
                     parts = $modelParts
@@ -1391,11 +2065,43 @@
                 }
                 [void]$Contents.Add($modelToolTurn)
 
+                $functionResponseObjects = New-Object 'System.Collections.Generic.List[object]'
+                $toolBatchCancelled = $false
                 foreach ($call in $functionCalls) {
                     $toolName = [string]$call.name
+                    if ($toolBatchCancelled) {
+                        $toolResult = @{
+                            approved = $false
+                            cancelled = $true
+                            skipped = $true
+                            output = 'Not run because the user denied or cancelled an earlier command in this response.'
+                        }
+                    } else {
+                        $toolResult = Invoke-GemmaToolCall -Call $call
+                        if (Test-GemmaToolCancelledByUser -ToolResult $toolResult) {
+                            $toolBatchCancelled = $true
+                        }
+                    }
 
-                    $toolResult = Invoke-GemmaToolCall -Call $call
-
+                    if ($unlimitedTools) {
+                        $limitedToolResult = [pscustomobject]@{ Result = $toolResult; UsedChars = 0; Truncated = $false }
+                    } else {
+                        $remainingToolOutput = [Math]::Max(0,[int]$MIRA_MAX_TOOL_OUTPUT_CHARS_PER_TURN - $turnToolOutputChars)
+                        $limitedToolResult = Limit-GemmaToolResultOutput -ToolResult $toolResult -RemainingChars $remainingToolOutput
+                    }
+                    $toolResult = $limitedToolResult.Result
+                    $turnToolOutputChars += [int]$limitedToolResult.UsedChars
+                    try {
+                        if ($toolResult -is [System.Collections.IDictionary]) {
+                            foreach ($spillField in @('output', 'error')) {
+                                if ($toolResult.Contains($spillField) -and [string]$toolResult[$spillField]) {
+                                    $spillResult = Save-GemmaToolOutputSpill -Text ([string]$toolResult[$spillField]) -ToolName $toolName
+                                    if ($spillResult.Spilled) { $toolResult[$spillField] = $spillResult.Text }
+                                }
+                            }
+                        }
+                    } catch {}
+                    Write-Host ("[Tool result] " + (Get-GemmaToolResultStatusText -ToolName $toolName -ToolResult $toolResult)) -ForegroundColor DarkGray
 
                     # Gemini function_response.response must be a JSON object
                     # (google.protobuf.Struct), never a bare string or scalar.
@@ -1416,16 +2122,43 @@
                     if ($null -ne $call.id -and -not [string]::IsNullOrEmpty([string]$call.id)) {
                         $functionResponse.id = [string]$call.id
                     }
+                    [void]$functionResponseObjects.Add($functionResponse)
+                }
 
-                    $toolTurn = @{
-                        role  = "user"
-                        parts = @(
-                            @{
-                                functionResponse = $functionResponse
-                            }
-                        )
+                if ($usingOpenAICompatible) {
+                    # OpenAI-compatible histories retain one tool result message per call.
+                    foreach ($functionResponse in $functionResponseObjects) {
+                        [void]$Contents.Add(@{
+                            role = 'user'
+                            parts = @(@{ functionResponse = $functionResponse })
+                        })
                     }
-                    [void]$Contents.Add($toolTurn)
+                } else {
+                    # Gemini requires every response in a parallel function-call batch
+                    # together, in order, in one user Content object.
+                    [void]$Contents.Add((New-GemmaFunctionResponseTurn -FunctionResponses $functionResponseObjects.ToArray()))
+                }
+                $toolExchangeCommitted = $true
+
+                if ($toolBatchCancelled) {
+                    # Return a complete function-response batch, then stop. In
+                    # exclude mode the exchange is stripped first, so the note
+                    # names the tools instead of claiming results remain above.
+                    $cancelledToolNamesText = ''
+                    if ([string]$script:ToolHistoryMode -eq 'exclude') {
+                        $cancelledExclusion = Remove-GemmaCompletedTurnToolExchanges -History $Contents -StartCount $turnStartCount
+                        if (@($cancelledExclusion.ToolNames).Count -gt 0) {
+                            $cancelledToolNamesText = ' [Tools in cancelled batch: ' + (@($cancelledExclusion.ToolNames) -join ', ') + ']'
+                        }
+                    }
+                    $cancelledNoteMessage = 'GEMMA execution note: the user denied or cancelled a command in the previous tool batch.' + $cancelledToolNamesText + ' Remaining commands in that batch were not run. Do not repeat the batch unless the user explicitly asks.'
+                    if (-not $cancelledToolNamesText) {
+                        $cancelledNoteMessage = 'GEMMA execution note: the user denied or cancelled a command in the previous tool batch. Earlier tool results are recorded above. Remaining commands in that batch were not run. Do not repeat the batch unless the user explicitly asks.'
+                    }
+                    Add-GemmaRetainedTurnNote -History $Contents -Message $cancelledNoteMessage
+                    Write-Host '[Request cancelled by user; completed tool results retained, remaining calls not run.]' -ForegroundColor Yellow
+                    $toolLoop = $false
+                    break
                 }
 
                 # Send the same turn context back to Gemini for the final answer.
@@ -1438,11 +2171,11 @@
             if ($usingOpenAIResponses -and $null -ne $response.webCitations) {
                 $webCitationText = Format-GemmaOpenAIWebCitations -Citations @($response.webCitations)
             }
+            # Thought parts never enter the stored reply/Contents/LastAssistantReply;
+            # they are rendered separately via Write-GemmaThinkText below.
             $replyTextParts = @(
-                $modelParts | Where-Object { $null -ne $_.text -and ($script:VerboseOutput -or -not $_.thought) } |
-                    ForEach-Object {
-                        if ($_.thought) { "[Thought summary]`n$([string]$_.text)" } else { [string]$_.text }
-                    }
+                $modelParts | Where-Object { $null -ne $_.text -and -not $_.thought } |
+                    ForEach-Object { [string]$_.text }
             )
             $streamedFinalResponse = ($streamTextThisRequest -and $streamingActive)
             if ($streamedFinalResponse) {
@@ -1454,86 +2187,66 @@
             }
             if ($script:CommandMode -and -not $streamedFinalResponse) { $reply = [regex]::Replace($reply.Trim(),'(?s)^```[a-zA-Z0-9_-]*\s*|\s*```$','').Trim() }
             $script:LastAssistantReply = $reply
-
-            try {
-                $width = [Console]::WindowWidth
-            } catch {
-                $width = $Host.UI.RawUI.WindowWidth
+            if (-not $script:CommandMode) {
+                try {
+                    $turnReasoningText = [string]$response.reasoning
+                    if (-not $turnReasoningText) {
+                        foreach ($modelPart in @($modelParts)) {
+                            if ($modelPart.thought -and $modelPart.text) { $turnReasoningText += [string]$modelPart.text }
+                            if ($modelPart.reasoning_content) { $turnReasoningText += [string]$modelPart.reasoning_content }
+                            if ($modelPart.reasoning) { $turnReasoningText += [string]$modelPart.reasoning }
+                        }
+                    }
+                    if ($turnReasoningText -and (Get-Command Write-GemmaThinkText -ErrorAction SilentlyContinue)) {
+                        Write-GemmaThinkText -Text $turnReasoningText.Trim()
+                    }
+                } catch {}
+                try {
+                    if ((Get-Command Split-GemmaThinkBlocks -ErrorAction SilentlyContinue) -and $reply -match '<think(s)?>') {
+                        $thinkSegments = @(Split-GemmaThinkBlocks -Text $reply)
+                        if (@($thinkSegments | Where-Object { $_.Type -eq 'think' }).Count -gt 0) {
+                            foreach ($segment in $thinkSegments) {
+                                if ($segment.Type -eq 'think' -and (Get-Command Write-GemmaThinkText -ErrorAction SilentlyContinue)) {
+                                    Write-GemmaThinkText -Text ([string]$segment.Text).Trim()
+                                }
+                            }
+                            $reply = (($thinkSegments | Where-Object { $_.Type -eq 'text' } | ForEach-Object { [string]$_.Text }) -join '').Trim()
+                            $script:LastAssistantReply = $reply
+                        }
+                    }
+                } catch {}
             }
-            if ($width -le 10) { $width = 80 }
 
             if ($turnStopwatch.IsRunning) { $turnStopwatch.Stop() }
             $elapsedSeconds = ([Math]::Round($turnStopwatch.Elapsed.TotalSeconds,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)
-            $frameCorner = [string][char]0x250C
-            $frameHorizontal = [string][char]0x2500
-            $leftStatus = $frameCorner + ($frameHorizontal * 2) + ' ' + $elapsedSeconds + 's'
-            $modelStatus = [string]$script:MODEL
-            $upArrow = [string][char]0x2191
-            $downArrow = [string][char]0x2193
-            $rightStatus = ('{0} {1}  {2} {3}' -f $upArrow,[string]$turnPromptTokens,$downArrow,[string]$turnCompletionTokens)
-            $statusWidth = [Math]::Max(1,$width - 1)
-            $fixedWidth = $leftStatus.Length + $rightStatus.Length + 2
-            $maxModelWidth = [Math]::Max(1,$statusWidth - $fixedWidth - 2)
-            if ($modelStatus.Length -gt $maxModelWidth) {
-                if ($maxModelWidth -gt 3) { $modelStatus = $modelStatus.Substring(0,$maxModelWidth - 3) + '...' }
-                else { $modelStatus = $modelStatus.Substring(0,$maxModelWidth) }
+            if ($streamDisplayState.ShowStatus) {
+                $script:GemmaPromptStatus = @{
+                    ElapsedSeconds = $elapsedSeconds
+                    PromptTokens = [int]$turnPromptTokens
+                    CompletionTokens = [int]$turnCompletionTokens
+                }
             }
-            $statusGap = $statusWidth - $leftStatus.Length - $modelStatus.Length - $rightStatus.Length - 2
-            if ($statusGap -lt 1) { $statusGap = 1 }
-            $topBoxLine = $leftStatus + (' ' * $statusGap) + $modelStatus + '  ' + $rightStatus
-            if ($topBoxLine.Length -gt $statusWidth) { $topBoxLine = $topBoxLine.Substring(0,$statusWidth) }
-            $bottomRule = $frameHorizontal * 36
-            $bottomIndent = [Math]::Max(0,[int](($width - $bottomRule.Length) / 2))
-            $bottomBoxLine = (' ' * $bottomIndent) + $bottomRule
 
             if ($streamedFinalResponse) {
-                # The provisional header was drawn before the first response
-                # chunk. Replace it with final elapsed/token stats when it is
-                # still visible, then close the frame below the streamed body.
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
                     Write-Host $webCitationText -ForegroundColor DarkCyan
                 }
-                if ($streamDisplayState.ShowFrame) {
-                    if ($streamDisplayState.HeaderDrawn -and $streamDisplayState.HeaderTop -ge 0) {
-                        try {
-                            $restoreLeft = [Console]::CursorLeft
-                            $restoreTop = [Console]::CursorTop
-                            $headerVisible = ($streamDisplayState.HeaderTop -ge [Console]::WindowTop -and
-                                $streamDisplayState.HeaderTop -lt ([Console]::WindowTop + [Console]::WindowHeight))
-                            if ($headerVisible) {
-                                try {
-                                    [Console]::SetCursorPosition([int]$streamDisplayState.HeaderLeft,[int]$streamDisplayState.HeaderTop)
-                                    Write-Host $topBoxLine.PadRight($statusWidth) -NoNewline -ForegroundColor DarkGray
-                                } finally {
-                                    try { [Console]::SetCursorPosition($restoreLeft,$restoreTop) } catch {}
-                                }
-                            }
-                        } catch {
-                            # Keep the already-drawn streaming header if cursor
-                            # positioning is unsupported by the active host.
-                        }
-                    }
-                    Write-Host $bottomBoxLine -ForegroundColor DarkGray
-                }
-            } elseif ($script:CommandMode) { [Console]::Out.WriteLine($reply) }
-            elseif ($script:OneShot) {
-                Write-Host $reply -ForegroundColor Cyan
-                if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
-                    Write-Host $webCitationText -ForegroundColor DarkCyan
-                }
+            } elseif ($script:CommandMode) {
+                [Console]::Out.WriteLine($reply)
             } else {
-                Write-Host $topBoxLine -ForegroundColor DarkGray
                 Write-Host $reply -ForegroundColor Cyan
                 if (-not [string]::IsNullOrWhiteSpace($webCitationText)) {
                     Write-Host $webCitationText -ForegroundColor DarkCyan
                 }
-                Write-Host $bottomBoxLine -ForegroundColor DarkGray
             }
             $modelTurn = @{ role = "model"; parts = @( @{ text = $reply } ) }
             if ($usingOpenAIResponses -and $null -ne $response.openaiOutputItems) {
                 $modelTurn.openaiOutputItems = @($response.openaiOutputItems)
             }
             [void]$Contents.Add($modelTurn)
+            if ([string]$script:ToolHistoryMode -eq 'exclude') {
+                [void](Remove-GemmaCompletedTurnToolExchanges -History $Contents -StartCount $turnStartCount)
+            }
             if ($script:OneShot) { $script:OneShotCompleted = $true }
         }
         finally {
@@ -1548,11 +2261,83 @@
             }
         }
     }
+        }
     }
     catch {
-        Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
         $errMsg = $_.Exception.Message
-        Write-Host "`n[API Failure]: $errMsg" -ForegroundColor Red
-        if ($script:OneShot) { $script:OneShotCompleted = $true }
+        try { $script:LastTurnError = [string]$errMsg } catch {}
+        try {
+            if ($script:Provider -eq 'antigravity' -and (Test-GemmaEndpointTransientStatus -Status ([int]$requestStats.HttpStatus)) -and $script:GemmaAntigravityUsedEndpointBase) {
+                [void](Mark-GemmaEndpointDead -Url ([string]$script:GemmaAntigravityUsedEndpointBase) -Status ([int]$requestStats.HttpStatus))
+            }
+        } catch {}
+        $nvidiaRetryEligible = $false
+        $endpointFallbackEligible = $false
+        try {
+            $nvidiaRetryEligible = ([bool]$usingNvidia -and -not $script:GemmaNvidiaRetryWithoutThinking -and [int]$requestStats.HttpStatus -in @(400, 422) -and -not $toolExchangeCommitted)
+        } catch {}
+        try {
+            $endpointFallbackEligible = ($script:Provider -eq 'antigravity' -and -not $toolExchangeCommitted -and -not $turnSearchResultsAttached -and (Test-GemmaEndpointTransientStatus -Status ([int]$requestStats.HttpStatus)) -and (([int]$script:GemmaAntigravityEndpointIndex + 1) -lt [int]$script:GemmaAntigravityLiveEndpointCount))
+        } catch {}
+        $streamFallbackEligible = $false
+        try {
+            $isNonRetryableStreamFailure = ([int]$requestStats.HttpStatus -in @(400, 401, 403, 404)) -or ($errMsg -match '(?i)blocked|SAFETY|RECITATION|PROHIBITED_CONTENT|API_KEY|PERMISSION_DENIED')
+            $streamFallbackEligible = (-not $script:GemmaStreamFallbackRetried -and [bool]$streamGoogle -and -not $isNonRetryableStreamFailure -and -not $toolExchangeCommitted -and -not $turnSearchResultsAttached -and ($null -eq $streamDisplayState -or -not $streamDisplayState.HasOutput))
+        } catch {}
+        if ($nvidiaRetryEligible) {
+            $script:GemmaNvidiaRetryWithoutThinking = $true
+            Write-Host "`n[NVIDIA request failed HTTP $([int]$requestStats.HttpStatus); retrying once without thinking parameters...]" -ForegroundColor Yellow
+            try {
+                Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+                [void]$Contents.Add($userTurn)
+                . (Join-Path $PSScriptRoot 'Turn.ps1')
+            } catch {
+                try { $script:LastTurnError = [string]$_.Exception.Message } catch {}
+                Write-Host "`n[API Failure]: $($_.Exception.Message)" -ForegroundColor Red
+                if ($script:OneShot) { $script:OneShotCompleted = $true }
+            }
+            $script:GemmaNvidiaRetryWithoutThinking = $false
+        } elseif ($endpointFallbackEligible) {
+            $script:GemmaAntigravityEndpointIndex = [int]$script:GemmaAntigravityEndpointIndex + 1
+            $script:GemmaAntigravityEndpointFallbackActive = $true
+            Write-Host "`n[Antigravity endpoint failed transiently ($errMsg); retrying on next endpoint...]" -ForegroundColor Yellow
+            try {
+                Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+                [void]$Contents.Add($userTurn)
+                . (Join-Path $PSScriptRoot 'Turn.ps1')
+            } catch {
+                try { $script:LastTurnError = [string]$_.Exception.Message } catch {}
+                Write-Host "`n[API Failure]: $($_.Exception.Message)" -ForegroundColor Red
+                if ($script:OneShot) { $script:OneShotCompleted = $true }
+            }
+            $script:GemmaAntigravityEndpointFallbackActive = $false
+        } elseif ($streamFallbackEligible) {
+            # SSE-to-non-stream fallback (2-helper.md section 4C): the Google
+            # stream failed before any visible output, so retry this turn once
+            # with streaming off instead of failing the turn.
+            $previousStreamModeForFallback = [string]$script:StreamingMode
+            $script:GemmaStreamFallbackRetried = $true
+            $script:StreamingMode = 'off'
+            Write-Host "`n[Stream failed before any output ($errMsg); retrying once without streaming...]" -ForegroundColor Yellow
+            try {
+                Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+                [void]$Contents.Add($userTurn)
+                . (Join-Path $PSScriptRoot 'Turn.ps1')
+            } catch {
+                Write-Host "`n[API Failure]: $($_.Exception.Message)" -ForegroundColor Red
+                if ($script:OneShot) { $script:OneShotCompleted = $true }
+            }
+            $script:GemmaStreamFallbackRetried = $false
+            $script:StreamingMode = $previousStreamModeForFallback
+        } elseif ($toolExchangeCommitted -or $turnSearchResultsAttached) {
+            Add-GemmaRetainedTurnNote -History $Contents -Message 'GEMMA execution note: a request after the Search/tool exchange failed. Completed results above are retained in conversation history. Do not repeat completed local commands unless the user explicitly asks.'
+            Write-Host '[Completed Search/tool results retained; no completed command was rerun.]' -ForegroundColor Yellow
+            Write-Host "`n[API Failure]: $errMsg" -ForegroundColor Red
+            if ($script:OneShot) { $script:OneShotCompleted = $true }
+        } else {
+            Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+            Write-Host "`n[API Failure]: $errMsg" -ForegroundColor Red
+            if ($script:OneShot) { $script:OneShotCompleted = $true }
+        }
         # Exit only this turn; the interactive CLI remains alive.
     }

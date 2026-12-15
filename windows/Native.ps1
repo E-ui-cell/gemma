@@ -34,12 +34,51 @@ public static class GemmaNativeWindows {
 '@
     Add-Type -TypeDefinition $source -ErrorAction Stop
 }
+function Initialize-GemmaUIAutomation {
+    if ($script:GemmaUIAutomationLoaded) { return }
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+    $script:GemmaUIAutomationLoaded = $true
+}
+
 function Confirm-GemmaDirectAction {
     param([string]$Description)
+    if ([string]$script:ChatMode -eq 'plan') {
+        $script:GemmaToolCallCancelled = $true
+        $script:GemmaToolCallCancelledReason = 'Plan mode: mutating Windows actions are denied.'
+        return $false
+    }
+    if ([bool]$script:GemmaNoInteractivePrompts) {
+        $script:GemmaToolCallCancelled = $true
+        $script:GemmaToolCallCancelledReason = "DEFERRED (non-interactive): $Description"
+        return $false
+    }
+    $agentPerm = $null
+    if (Get-Command Resolve-GemmaAgentPermission -ErrorAction SilentlyContinue) {
+        $agentPerm = Resolve-GemmaAgentPermission -ToolName 'windows_action'
+    }
+    if ($agentPerm -eq 'deny') {
+        $script:GemmaToolCallCancelled = $true
+        $script:GemmaToolCallCancelledReason = 'Active agent permission denies windows_action.'
+        return $false
+    }
+    if ($agentPerm -eq 'allow') { return $true }
     if ($script:InApprovedPowerShellTool) { return $true }
     if ($script:ExecutionPermission -eq 'autopilot') { return $true }
+    $rememberPatternKey = 'windows_action:' + $Description
+    if ($null -ne $script:ApprovedCommandPatterns -and $script:ApprovedCommandPatterns.ContainsKey($rememberPatternKey)) { return $true }
     Write-Host "[Action] $Description" -ForegroundColor Yellow
-    return ((Read-Host 'Proceed? [Y/n]') -notmatch '^(?i:n|no)$')
+    $decision = Get-GemmaApprovalDecision -Prompt 'Proceed with this Windows action?'
+    if (-not $decision.approved) {
+        $script:GemmaToolCallCancelled = $true
+        $script:GemmaToolCallCancelledReason = [string]$decision.output
+        return $false
+    }
+    if ($decision.ContainsKey('remember') -and $decision['remember']) {
+        if ($null -eq $script:ApprovedCommandPatterns) { $script:ApprovedCommandPatterns = @{} }
+        $script:ApprovedCommandPatterns[$rememberPatternKey] = $true
+    }
+    return $true
 }
 function Invoke-GemmaDirectCommand {
     param([string]$Name,[string]$Argument)
@@ -105,8 +144,7 @@ function Invoke-GemmaDirectCommand {
             $handle=if($handleText.StartsWith('0x')){[Convert]::ToInt64($handleText.Substring(2),16)}else{[long]$handleText}
             if($action -notin @('invoke','toggle','setvalue')){throw 'Supported UI actions: invoke, toggle, setvalue.'}
             if(-not (Confirm-GemmaDirectAction "UI Automation $action on '$target' in window $handleText")){throw 'UI action not approved.'}
-            Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
-            Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+            Initialize-GemmaUIAutomation
             $root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
             if($null -eq $root){throw 'UI Automation could not attach to the window.'}
             $elements=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
@@ -122,8 +160,7 @@ function Invoke-GemmaDirectCommand {
         }
         'ui-tree' {
             if($Argument -notmatch '^(0x[0-9a-fA-F]+|[0-9]+)$'){throw 'Provide a window handle.'}
-            Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
-            Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+            Initialize-GemmaUIAutomation
             $h=if($Argument.StartsWith('0x')){[Convert]::ToInt64($Argument.Substring(2),16)}else{[long]$Argument}
             $root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
             if($null -eq $root){throw 'UI Automation could not attach to window.'}

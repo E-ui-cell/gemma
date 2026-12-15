@@ -5,6 +5,9 @@ function Get-GeminiApiKeys {
 
 function Get-GeminiModels {
     if ($script:Provider -eq 'antigravity') { return Get-AntigravityModels }
+    if ($null -ne $script:GeminiModelCatalogCache -and ((Get-Date) - $script:GeminiModelCatalogCacheAt).TotalMinutes -lt 5) {
+        return $script:GeminiModelCatalogCache
+    }
     $keys = @(Get-GeminiApiKeys)
     if ($keys.Count -eq 0) { throw 'No Gemini API keys are configured in the Gemini candidate list in Defaults.ps1.' }
     $keyIndex = 0
@@ -36,8 +39,10 @@ function Get-GeminiModels {
         }
         $pageToken = [string]$page.nextPageToken
         $pageCount++
-        if ($pageCount -ge 100) { throw "Google model list exceeded 100 pages; stopping to avoid an endless pagination loop." }
+        if ($pageCount -ge 10) { break }
     } while (-not [string]::IsNullOrWhiteSpace($pageToken))
-    return $allModels.ToArray()
+    $script:GeminiModelCatalogCache = $allModels.ToArray()
+    $script:GeminiModelCatalogCacheAt = Get-Date
+    return $script:GeminiModelCatalogCache
 }
 

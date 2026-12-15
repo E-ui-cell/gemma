@@ -196,7 +196,7 @@ function Draw-GemTuiCompletionMenu {
     if ($title.Length -gt $headerInner) { $title = $title.Substring(0,$headerInner) }
     $header = $tl + $title + ($hz * [Math]::Max(0,$headerInner - $title.Length)) + $tr
 
-    $hint = ' j/k or Up/Down move   Enter select   Esc cancel '
+    $hint = ' Up/Down or Tab move   Enter select   Esc cancel '
     if ($hint.Length -gt $headerInner) { $hint = $hint.Substring(0,$headerInner) }
     $hintLine = $vt + $hint.PadRight($headerInner) + $vt
 
