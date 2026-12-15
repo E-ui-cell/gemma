@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # ==============================================================================
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # Keep Windows PowerShell 5.1's existing console behavior. PowerShell 7 can
@@ -19,11 +19,11 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # CONFIGURATION & PERSONA INJECTION
 # ==============================================================================
 # ==============================================================================
-# USER CONFIGURATION вЂ” all runtime defaults are centralized here
+# USER CONFIGURATION РІР‚вЂќ all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
-$MIRA_DEFAULT_PROVIDER = 'nvidia'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
-$MIRA_DEFAULT_MODEL = 'big-pickle'
+$MIRA_DEFAULT_PROVIDER = if ($env:MIRA_PROVIDER) { $env:MIRA_PROVIDER } elseif ($env:MIRA_DEFAULT_PROVIDER) { $env:MIRA_DEFAULT_PROVIDER } else { 'nvidia' }          # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
+$MIRA_DEFAULT_MODEL = if ($env:MIRA_MODEL) { $env:MIRA_MODEL } elseif ($env:MIRA_DEFAULT_MODEL) { $env:MIRA_DEFAULT_MODEL } else { 'big-pickle' }
 $MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
 # Provider overrides ($null inherits the shared/default effort).
 $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high, xhigh, max
@@ -31,11 +31,10 @@ $MIRA_OPENAI_LUNA_EFFORT = $null            # Optional model-specific override; 
 $MIRA_GEMINI_EFFORT = $null                  # low, medium, high
 $MIRA_ANTIGRAVITY_EFFORT = $null             # low, medium, high
 $MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA NIM reasoning_effort)
-$MIRA_OPENCODE_EFFORT = $null                # accepted for consistency; OpenCode free models expose no effort control
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
-$MIRA_TEMPERATURE = $null                   # 0.0вЂ“2.0 where supported
+$MIRA_TEMPERATURE = $null                   # 0.0РІР‚вЂњ2.0 where supported
 $MIRA_TOP_P = $null
 $MIRA_TOP_K = $null
 $MIRA_MAX_OUTPUT_TOKENS = $null
@@ -70,16 +69,6 @@ $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to
 $MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b'
 $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
-# OpenCode free models, served by an OpenCode server. GEMMA reads the
-# temporary password from OpenCode's service.json automatically.
-$MIRA_OPENCODE_DEFAULT_MODEL = 'subq-savant-1.4-free'
-# Remote OpenCode server (for example over Tailscale). Set the URL to use a
-# server on another machine; environment variables OPENCODE_SERVER_URL and
-# OPENCODE_SERVER_PASSWORD take precedence. The password can come from
-# $MIRA_OPENCODE_PASSWORD_URL, which a runner can publish per run.
-$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
-$MIRA_OPENCODE_SERVER_PASSWORD = $null
-$MIRA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.
@@ -96,7 +85,7 @@ For quick weather, public IP, and command help, use quick_web when appropriate: 
 $MIRA_DEFAULT_SAFETY_THRESHOLD = 'BLOCK_NONE'
 
 # Limits and console behavior
-$MIRA_MAX_TOOL_ROUNDS = 32
+$MIRA_MAX_TOOL_ROUNDS = 7932
 $MIRA_COMMAND_TIMEOUT_SECONDS = 600             # 0 disables the foreground command timeout
 $MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 20000
 $MIRA_MAX_COMMAND_OUTPUT_CHARS = 20000
@@ -107,10 +96,10 @@ $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
-# API KEY ROTATION вЂ” explicit candidates only. No environment-variable discovery.
+# API KEY ROTATION РІР‚вЂќ explicit candidates only. No environment-variable discovery.
 # Each entry is one account/key candidate; order is the rotation order.
 $script:GeminiApiKeys = @(
-    $env:GEMINI_API_KEY_PRIMARY  # API 1 вЂ” primary account
+    $env:GEMINI_API_KEY_PRIMARY  # API 1 РІР‚вЂќ primary account
     $env:GEMINI_API48     # API 2
 ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
     ForEach-Object { ([string]$_).Trim() }
@@ -184,7 +173,7 @@ if ($MIRA_DEFAULT_PROVIDER -in @('gemini','antigravity') -and
     Write-Host "No Gemini API key or Antigravity OAuth token found. Configure a candidate in the Gemini API key list." -ForegroundColor Yellow
 }
 
-$MODEL = if ($MIRA_DEFAULT_PROVIDER -eq 'nvidia') { $MIRA_NVIDIA_DEFAULT_MODEL } else { $MIRA_DEFAULT_MODEL }
+$MODEL = if ($env:MIRA_MODEL) { $env:MIRA_MODEL } elseif ($MIRA_DEFAULT_PROVIDER -eq 'nvidia') { $MIRA_NVIDIA_DEFAULT_MODEL } else { $MIRA_DEFAULT_MODEL }
 $script:ActiveSystemPromptName = 'default'
 function Get-GemmaSystemPromptText {
     param([Parameter(Mandatory = $true)][string]$BasePrompt)
@@ -281,4 +270,5 @@ $script:InApprovedPowerShellTool = $false
 $script:AntigravityProject = $null
 $script:AntigravityWebSearchModelIds = $null
 $script:AntigravityCapabilityProbeAttempted = $false
+
 

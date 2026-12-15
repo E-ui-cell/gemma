@@ -1,0 +1,37 @@
+﻿{
+    "SessionName":  "Mira",
+    "Contents":  [
+                     {
+                         "role":  "user",
+                         "parts":  [
+                                       {
+                                           "text":  "s"
+                                       }
+                                   ]
+                     },
+                     {
+                         "role":  "model",
+                         "parts":  [
+                                       {
+                                           "text":  "Hi! It looks like you might have typed \"s\" by accident. How can I help you today?"
+                                       }
+                                   ]
+                     },
+                     {
+                         "role":  "user",
+                         "parts":  [
+                                       {
+                                           "text":  "works"
+                                       }
+                                   ]
+                     },
+                     {
+                         "role":  "model",
+                         "parts":  [
+                                       {
+                                           "text":  "Great! Let me know if there\u0027s anything specific you\u0027d like help with."
+                                       }
+                                   ]
+                     }
+                 ]
+}

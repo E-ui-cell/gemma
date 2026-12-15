@@ -61,7 +61,6 @@ function Get-GemmaModelCatalog {
     $statuses = @{}
 
     $statuses['openai'] = 'Skipped (fast mode)'
-    $statuses['opencode'] = 'Skipped (fast mode)'
     $statuses['nvidia'] = 'Skipped (fast mode; use .model directly)'
     $statuses['gemini'] = 'Skipped (fast mode)'
 
@@ -103,7 +102,7 @@ function Read-GemmaModelSelection {
     $modelList = @($Models)
     if ($null -eq $ProviderStatuses) { $ProviderStatuses = @{} }
     $providerDefinitions = @(
-        [pscustomobject]@{ Id = 'opencode'; Label = 'OpenCode (free models)' },
+
         [pscustomobject]@{ Id = 'openai'; Label = 'OpenAI' },
         [pscustomobject]@{ Id = 'nvidia'; Label = 'NVIDIA NIM' },
         [pscustomobject]@{ Id = 'antigravity'; Label = 'Antigravity' },
@@ -371,7 +370,7 @@ function Read-GemmaModelSelection {
 
 function Set-GemmaActiveModel {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','antigravity','gemini','opencode')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','antigravity','gemini')][string]$Provider,
         [Parameter(Mandatory = $true)][string]$Model
     )
 
@@ -400,7 +399,6 @@ function Set-GemmaActiveModel {
         'nvidia' { 'NVIDIA NIM' }
         'antigravity' { 'Antigravity' }
         'gemini' { 'Google AI Studio API' }
-        'opencode' { 'OpenCode (free models)' }
     }
     Write-Host (([Environment]::NewLine) + '[Provider: ' + $providerLabel + ' | Model: ' + $script:MODEL + ']') -ForegroundColor Green
     $effortStatus = Get-GemmaEffortStatusText -Provider $Provider -Model $Model
@@ -423,14 +421,14 @@ function Invoke-GemmaModelPicker {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
-        if ($requested -match '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio|opencode)[:/]?$') {
+        if ($requested -match '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
             Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
             return
         }
 
         $providerMatch = [regex]::Match(
             $requested,
-            '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio|opencode)[:/](.+)$',
+            '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
         )
         if ($providerMatch.Success) {
@@ -439,7 +437,6 @@ function Invoke-GemmaModelPicker {
             switch ($providerName) {
                 'openai' { $explicitProvider = 'openai' }
                 'antigravity' { $explicitProvider = 'antigravity' }
-                'opencode' { $explicitProvider = 'opencode' }
                 { $_ -in @('gemini','google-ai-studio','googleai','aistudio') } { $explicitProvider = 'gemini' }
             }
         }

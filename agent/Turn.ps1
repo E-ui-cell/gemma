@@ -40,7 +40,6 @@
 
         $usingOpenAI = ($script:Provider -eq 'openai')
         $usingNvidia = ($script:Provider -eq 'nvidia')
-        $usingOpenCode = ($script:Provider -eq 'opencode')
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
@@ -48,16 +47,13 @@
             $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingNvidia) {
             $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
-        } elseif ($usingOpenCode) {
-            # Built separately below: the local server expects a single prompt.
-            $payloadObj = $null
         } else {
             $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
         $streamNvidia = ($usingNvidia -and $streamMode -ne 'off')
-        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and (-not $usingOpenCode) -and $streamMode -ne 'off')
+        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and $streamMode -ne 'off')
         $streamingActive = ($streamOpenAIResponses -or $streamGoogle -or $streamNvidia)
         if ($streamOpenAIResponses -or $streamNvidia) {
             # SSE streaming (OpenAI Responses for Luna, OpenAI-compatible chat completions for NVIDIA).
@@ -103,18 +99,6 @@
             $url = 'https://integrate.api.nvidia.com/v1/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'nvidia'
-        } elseif ($usingOpenCode) {
-            # The local OpenCode server holds the temporary free-model
-            # credential. A session is created up front so the generic
-            # non-streaming request path can post the prompt to /generate.
-            $requestApiKeys = @('local')
-            $requestKeyIndex = 0
-            $opencodePrompt = Build-GemmaOpenCodePrompt -SystemInstruction $SystemInstruction -Contents $Contents
-            $opencodeRequest = New-GemmaOpenCodeRequest -Prompt $opencodePrompt -Model ([string]$script:MODEL)
-            $jsonPayload = [string]$opencodeRequest.Body
-            $url = [string]$opencodeRequest.Url
-            $requestHeaders = $opencodeRequest.Headers
-            $requestProviderName = 'opencode'
         } else {
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
@@ -1274,13 +1258,7 @@
                 }
                 $sendPlainRequest = {
                     param($uri, $bodyBytes, $headers, $name)
-                    if ($name -ne 'opencode') {
                         return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 180 -ErrorAction Stop
-                    }
-                    # The OpenCode server sends application/json without a
-                    # charset, and Windows PowerShell 5.1 then decodes the body
-                    # as Latin-1, mangling UTF-8 text (for example Cyrillic).
-                    # Read the response explicitly as UTF-8.
                     $webRequest = [System.Net.HttpWebRequest]::Create($uri)
                     $webRequest.Method = 'POST'
                     $webRequest.ContentType = 'application/json; charset=utf-8'
@@ -1548,7 +1526,7 @@
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } elseif ($usingOpenCode) { 'OpenCode' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1656,10 +1634,6 @@
                 $requestStats.LastKeyIndex = $usedKeyIndex
                 $requestStats.KeyCount = $requestApiKeys.Count
                 $response = ConvertFrom-GemmaNvidiaChatResponse -Response $response
-            } elseif ($usingOpenCode) {
-                $requestStats.LastKeyIndex = 0
-                $requestStats.KeyCount = 1
-                $response = ConvertFrom-GemmaOpenCodeResponse -Response $response
             } elseif ($requestProviderName -eq 'gemini') {
                 $usedKeyIndex = $requestKeyIndex
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
