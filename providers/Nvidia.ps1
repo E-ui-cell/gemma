@@ -37,34 +37,69 @@ function Test-GemmaNvidiaThinkingModel {
     return ($id -match '(qwen/qwen3|deepseek-ai/deepseek-r1|nvidia/nemotron)')
 }
 
+function Test-GemmaNvidiaFreeChatModel {
+    param([string]$Id)
+    if ([string]::IsNullOrWhiteSpace($Id)) { return $false }
+    $lower = $Id.Trim().ToLowerInvariant()
+    # Exclude non-chat / non-generative utility models from the integrate catalog.
+    if ($lower -match '(embed|rerank|guard|safety|clip|nvclip|reranker|translate|tts|asr|rerankqa|ocr|detection|detector|parse|vlm-embed|vision-embed)') {
+        return $false
+    }
+    return $true
+}
+
+function Get-GemmaNvidiaDefaultModel {
+    if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_NVIDIA_DEFAULT_MODEL)) {
+        return [string]$MIRA_NVIDIA_DEFAULT_MODEL
+    }
+    return 'nvidia/nemotron-3-nano-30b-a3b'
+}
+
 function Get-NvidiaModels {
+    # The NIM catalog endpoint is public: the opencode-gemma branch fetches it
+    # anonymously. Try configured keys first (entitlement may differ), then
+    # anonymous, then fall back to the known default model instead of failing.
     $keys = @(Get-NvidiaApiKeys)
-    if ($keys.Count -eq 0) { return @() }
     $lastFailure = ''
+    $catalogResponse = $null
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
         $keyIndex = ($script:MiraNvidiaApiKeyIndex + $offset) % $keys.Count
         try {
-            $response = Invoke-RestMethod -Uri ($MIRA_NVIDIA_BASE_URL + '/models') -Method Get -Headers @{
+            $catalogResponse = Invoke-RestMethod -Uri ($MIRA_NVIDIA_BASE_URL + '/models') -Method Get -Headers @{
                 Authorization = ('Bearer ' + [string]$keys[$keyIndex])
             } -TimeoutSec 20 -ErrorAction Stop
-            $models = New-Object 'System.Collections.Generic.List[object]'
             $script:MiraNvidiaApiKeyIndex = $keyIndex
-            foreach ($item in @($response.data)) {
-                if ($null -eq $item) { continue }
-                $id = ([string]$item.id).Trim()
-                if ([string]::IsNullOrWhiteSpace($id)) { continue }
-                if ($id -match '(?i)(embed|rerank|reward|vision|image|tts|whisper)') { continue }
-                [void]$models.Add([pscustomobject]@{ name = $id; displayName = $id })
-            }
-            return @($models.ToArray())
+            break
         } catch {
             $lastFailure = [string]$_.Exception.Message
             $status = 0
             try { $status = [int]$_.Exception.Response.StatusCode } catch {}
-            if ($status -notin @(0,401,403,408,429,500,502,503,504) -or $offset -ge ($keys.Count - 1)) { break }
+            if ($status -notin @(0,401,403,408,429,500,502,503,504)) { break }
         }
     }
-    throw ('NVIDIA model catalogue request failed: ' + $lastFailure)
+    if ($null -eq $catalogResponse) {
+        try {
+            $catalogResponse = Invoke-RestMethod -Uri ($MIRA_NVIDIA_BASE_URL + '/models') -Method Get -TimeoutSec 30 -ErrorAction Stop
+        } catch {
+            $lastFailure = [string]$_.Exception.Message
+            $catalogResponse = $null
+        }
+    }
+    if ($null -eq $catalogResponse) {
+        $fallbackModel = Get-GemmaNvidiaDefaultModel
+        if ($fallbackModel) {
+            return @([pscustomobject]@{ name = $fallbackModel; displayName = $fallbackModel })
+        }
+        throw ('NVIDIA model catalogue request failed: ' + $lastFailure)
+    }
+    $models = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($item in @($catalogResponse.data)) {
+        if ($null -eq $item) { continue }
+        $id = ([string]$item.id).Trim()
+        if (-not (Test-GemmaNvidiaFreeChatModel -Id $id)) { continue }
+        [void]$models.Add([pscustomobject]@{ name = $id; displayName = $id })
+    }
+    return @($models.ToArray() | Sort-Object -Property name -Unique)
 }
 
 function Build-GemmaNvidiaChatPayload {

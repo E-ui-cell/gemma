@@ -86,6 +86,7 @@ $MIRA_PROXY_CLIENT_API_KEY = if ($env:MIRA_PROXY_API_KEY) { [string]$env:MIRA_PR
 $script:MiraProxyClientKeyIndex = 0
 
 $MIRA_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1'
+$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-30b-a3b'
 $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
 $MIRA_NVIDIA_TOP_P = $null

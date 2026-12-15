@@ -126,9 +126,7 @@ function Get-GemmaModelCatalog {
         $statuses['groq'] = 'No Groq API key configured'
     }
 
-    $nvidiaKeys = @()
-    if (Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) { $nvidiaKeys = @(Get-NvidiaApiKeys) }
-    if ($nvidiaKeys.Count -gt 0) {
+    if (Get-Command Get-NvidiaModels -ErrorAction SilentlyContinue) {
         try {
             $nvidiaModels = @(Get-NvidiaModels)
             foreach ($item in $nvidiaModels) {
@@ -138,8 +136,6 @@ function Get-GemmaModelCatalog {
         } catch {
             $statuses['nvidia'] = 'Unavailable: ' + [string]$_.Exception.Message
         }
-    } else {
-        $statuses['nvidia'] = 'No NVIDIA API key configured'
     }
 
     if (Get-Command Get-OpenCodeModels -ErrorAction SilentlyContinue) {
@@ -226,7 +222,7 @@ function Get-GemmaProviderCompletionModels {
                 }
             }
             'nvidia' {
-                if ((Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) -and @(Get-NvidiaApiKeys).Count -gt 0) {
+                if (Get-Command Get-NvidiaModels -ErrorAction SilentlyContinue) {
                     foreach ($item in @(Get-NvidiaModels)) {
                         Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'nvidia' -Item $item
                     }
