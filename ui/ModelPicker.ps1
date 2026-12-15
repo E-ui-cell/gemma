@@ -701,7 +701,25 @@ function Invoke-GemmaModelPicker {
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
         if ($requested -match '^(openai|antigravity|gemini|groq|nvidia|nim|opencode|proxy|google-ai-studio|googleai|aistudio)[:/]?$') {
-            Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
+            # Bare provider (e.g. ".model nvidia"): browse that provider's models.
+            $browseProviderName = $matches[1].ToLowerInvariant()
+            $browseProvider = switch ($browseProviderName) {
+                'nim' { 'nvidia' }
+                { $_ -in @('google-ai-studio', 'googleai', 'aistudio') } { 'gemini' }
+                default { $browseProviderName }
+            }
+            $browseCatalog = Get-GemmaModelCatalog -Refresh
+            $browseModels = @($browseCatalog.Models | Where-Object { [string]$_.provider -eq $browseProvider })
+            if ($browseModels.Count -eq 0) {
+                $browseStatus = ''
+                if ($browseCatalog.ProviderStatuses -and $browseCatalog.ProviderStatuses.ContainsKey($browseProvider)) { $browseStatus = [string]$browseCatalog.ProviderStatuses[$browseProvider] }
+                Write-Host ("[No models available for provider '{0}'. {1}]" -f $browseProvider, $browseStatus) -ForegroundColor Yellow
+                return
+            }
+            $browseIndex = Read-GemmaModelSelection -Models $browseModels -CurrentModel ([string]$script:MODEL) -CurrentProvider ([string]$script:Provider) -ProviderStatuses $browseCatalog.ProviderStatuses
+            if ($browseIndex -lt 0 -or $browseIndex -ge $browseModels.Count) { return }
+            $browseSelected = $browseModels[$browseIndex]
+            [void](Set-GemmaActiveModel -Provider ([string]$browseSelected.provider) -Model ([string]$browseSelected.name))
             return
         }
 
