@@ -44,6 +44,8 @@ function Add-GemmaModelCatalogEntry {
 function Get-GemmaModelCatalog {
     param([switch]$Refresh)
 
+    # Fast antigravity-only catalogue. Other providers are intentionally
+    # skipped here to avoid slow/dead remote fetches on /model.
     if (-not $Refresh -and $null -ne $script:GemmaModelCatalogCache -and
         ((Get-Date) - $script:GemmaModelCatalogCacheAt).TotalSeconds -lt $script:GemmaModelCatalogCacheSeconds) {
         return $script:GemmaModelCatalogCache
@@ -54,61 +56,22 @@ function Get-GemmaModelCatalog {
         $script:GeminiModelsCache = $null
     }
 
-    $models = New-Object 'System.Collections.Generic.List[object]'
+    $models = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     $statuses = @{}
 
-    # OpenAI is intentionally pinned to Luna for this application.
-    $openAIModel = [string]$MIRA_OPENAI_DEFAULT_MODEL
-    $openAIKeys = @(Get-GemmaOpenAIApiKeys)
-    if (-not [string]::IsNullOrWhiteSpace($openAIModel) -and $openAIKeys.Count -gt 0) {
-        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'openai' -Item ([pscustomobject]@{
-            name = $openAIModel
-            displayName = 'GPT-6 Luna'
-        })
-    } elseif ($openAIKeys.Count -eq 0) {
-        $statuses['openai'] = 'No OpenAI API key configured'
-    } else {
-        $statuses['openai'] = 'No OpenAI model configured'
-    }
+    $statuses['openai'] = 'Skipped (fast mode)'
+    $statuses['opencode'] = 'Skipped (fast mode)'
+    $statuses['nvidia'] = 'Skipped (fast mode; use .model directly)'
+    $statuses['gemini'] = 'Skipped (fast mode)'
 
-    # OpenCode free models, served through the local OpenCode server. The
-    # catalogue is static if the server is not running, and refreshed from
-    # /api/model when it is.
-    $openCodeModels = @(Get-GemmaOpenCodeModels)
-    foreach ($item in $openCodeModels) {
-        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'opencode' -Item $item
-    }
-    if ($openCodeModels.Count -eq 0) {
-        $statuses['opencode'] = 'No free OpenCode models available'
-    }
-
-    # NVIDIA NIM: fetch only free chat-capable models from integrate catalog.
-    $nvidiaKeys = @(Get-GemmaNvidiaApiKeys)
-    if ($nvidiaKeys.Count -gt 0) {
-        try {
-            $nvidiaModels = @(Get-GemmaNvidiaModels)
-            foreach ($item in $nvidiaModels) {
-                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'nvidia' -Item $item
-            }
-            if ($nvidiaModels.Count -eq 0) {
-                $statuses['nvidia'] = 'No free chat models returned'
-            }
-        } catch {
-            $statuses['nvidia'] = 'Unavailable: ' + [string]$_.Exception.Message
-        }
-    } else {
-        $statuses['nvidia'] = 'No NVIDIA NIM API key configured'
-    }
-
-    # Antigravity OAuth has its own catalogue and must not be conflated with
-    # the Gemini Developer API catalogue.
+    # Antigravity: fetch from remote catalogue (cached 5 min)
     $antigravityTokenPath = Get-AntigravityTokenPath
     if (Test-Path -LiteralPath $antigravityTokenPath -PathType Leaf) {
         try {
             $antigravityModels = @(Get-AntigravityModels)
             foreach ($item in $antigravityModels) {
-                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'antigravity' -Item $item
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider antigravity -Item $item
             }
             if ($antigravityModels.Count -eq 0) {
                 $statuses['antigravity'] = 'No selectable models returned'
@@ -118,29 +81,6 @@ function Get-GemmaModelCatalog {
         }
     } else {
         $statuses['antigravity'] = 'Not authenticated; run .auth login'
-    }
-
-    # Get-GeminiModels dispatches to Antigravity when that provider is active.
-    # Temporarily select the Gemini API route only while fetching its catalogue.
-    $geminiKeys = @(Get-GeminiApiKeys)
-    if ($geminiKeys.Count -gt 0) {
-        $originalProvider = [string]$script:Provider
-        try {
-            $script:Provider = 'gemini'
-            $geminiModels = @(Get-GeminiModels)
-            foreach ($item in $geminiModels) {
-                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'gemini' -Item $item
-            }
-            if ($geminiModels.Count -eq 0) {
-                $statuses['gemini'] = 'No selectable models returned'
-            }
-        } catch {
-            $statuses['gemini'] = 'Unavailable: ' + [string]$_.Exception.Message
-        } finally {
-            $script:Provider = $originalProvider
-        }
-    } else {
-        $statuses['gemini'] = 'No Gemini API key configured'
     }
 
     $catalog = [pscustomobject]@{
