@@ -48,7 +48,7 @@ $MIRA_STOP_SEQUENCES = $null                # e.g. @('END')
 
 # On-demand Gemini speech playback
 $MIRA_TTS_MODEL = 'gemini-3.8-flash-tts'
-$MIRA_TTS_VOICE = 'Jori'
+$MIRA_TTS_VOICE = 'Sulafat'
 
 # Runtime behavior
 $MIRA_DEFAULT_PERMISSION = 'autopilot'      # 'ask' or 'autopilot'; ASK prompt defaults to Yes
