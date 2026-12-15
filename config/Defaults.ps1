@@ -184,7 +184,7 @@ if ($MIRA_DEFAULT_PROVIDER -in @('gemini','antigravity') -and
     Write-Host "No Gemini API key or Antigravity OAuth token found. Configure a candidate in the Gemini API key list." -ForegroundColor Yellow
 }
 
-$MODEL = $MIRA_DEFAULT_MODEL
+$MODEL = if ($MIRA_DEFAULT_PROVIDER -eq 'nvidia') { $MIRA_NVIDIA_DEFAULT_MODEL } else { $MIRA_DEFAULT_MODEL }
 $script:ActiveSystemPromptName = 'default'
 function Get-GemmaSystemPromptText {
     param([Parameter(Mandatory = $true)][string]$BasePrompt)
