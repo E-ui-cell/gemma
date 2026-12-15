@@ -22,7 +22,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # USER CONFIGURATION вЂ” all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
-$MIRA_DEFAULT_PROVIDER = 'opencode'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
+$MIRA_DEFAULT_PROVIDER = 'nvidia'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
 $MIRA_DEFAULT_MODEL = 'big-pickle'
 $MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
 # Provider overrides ($null inherits the shared/default effort).
