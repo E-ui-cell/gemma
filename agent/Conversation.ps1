@@ -39,13 +39,30 @@
     # 'max' means "highest level this model exposes", resolved per model below.
     # 'off' disables thinking where the model supports it.
     if ($value -eq 'default') {
+        # Effort is left at the API/model default, but the model may still
+        # expose a reasoning control the user could turn on. Report whether it
+        # does, so the status line does not wrongly claim "no reasoning control"
+        # for models that actually support effort/toggle/budget.
+        $supportsReasoning = $false
+        if ($Provider -eq 'nvidia') {
+            if (Get-Command Get-GemmaNvidiaModelReasoningOptions -ErrorAction SilentlyContinue) {
+                $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$Model)
+                $supportsReasoning = ($opts.EffortValues.Count -gt 0 -or $opts.Toggle -or ($null -ne $opts.BudgetMax))
+            }
+        } elseif ($Provider -eq 'openai') {
+            $supportsReasoning = $true
+        } elseif ($Model -match '(?i)gemini[-.]?(3|2\.5)') {
+            $supportsReasoning = $true
+        } elseif ($Provider -eq 'antigravity' -or $Provider -eq 'gemini') {
+            $supportsReasoning = $true
+        }
         return [pscustomobject]@{
             Provider = $Provider
             Model = $Model
             Effort = 'default'
             Source = $source
             Parameter = $null
-            Supported = $false
+            Supported = $supportsReasoning
         }
     }
 
@@ -134,6 +151,21 @@ function Get-GemmaEffortStatusText {
     $resolution = Get-GemmaEffortResolution -Provider $Provider -Model $Model
     if (-not $resolution.Supported) {
         return 'model default (this model exposes no reasoning-effort control)'
+    }
+    # At the API default, also tell the user which effort levels the model
+    # actually exposes, so they know what .effort <level> they can pick.
+    if ([string]$resolution.Effort -eq 'default') {
+        $levels = @()
+        if ($Provider -eq 'nvidia' -and (Get-Command Get-GemmaNvidiaModelReasoningOptions -ErrorAction SilentlyContinue)) {
+            $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$resolution.Model)
+            $levels = @($opts.EffortValues)
+            if ($opts.Toggle) { $levels += @('off/on') }
+            if ($null -ne $opts.BudgetMax) { $levels += @('budget') }
+        }
+        if ($levels.Count -gt 0) {
+            return ('default (this model supports: ' + ($levels -join ', ') + ')')
+        }
+        return 'default (reasoning control available)'
     }
     return ('{0} ({1})' -f $resolution.Effort,$resolution.Source)
 }
