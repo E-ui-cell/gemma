@@ -1,4 +1,4 @@
-function Start-GemmaChatLoop {
+﻿function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
 while ($true) {
@@ -68,6 +68,25 @@ while ($true) {
     if ($trimmedInput -eq "clear" -or $trimmedInput -eq ".clear") {
         $Contents.Clear()
         Show-GemmaHome
+        continue
+    }
+    if ($trimmedInput -eq "compact" -or $trimmedInput -eq ".compact" -or $trimmedInput.StartsWith(".compact ", [StringComparison]::OrdinalIgnoreCase) -or $trimmedInput.StartsWith("/compact", [StringComparison]::OrdinalIgnoreCase)) {
+        # /compact: summarize the conversation into a structured checkpoint and
+        # keep only the most recent turns verbatim (OpenCode-style compaction).
+        $keepArg = 6
+        $rest = ""
+        if ($trimmedInput.StartsWith(".compact ")) { $rest = $trimmedInput.Substring(".compact".Length).Trim() }
+        elseif ($trimmedInput.Length -gt ".compact".Length -and $trimmedInput.Substring(0, ".compact".Length) -eq ".compact") { $rest = $trimmedInput.Substring(".compact".Length).Trim() }
+        if ([int]::TryParse($rest, [ref]$keepArg) -and $keepArg -ge 1) { $keepRecent = $keepArg } else { $keepRecent = 6 }
+        Write-Host "Compacting conversation..." -ForegroundColor Cyan
+        $result = Invoke-GemmaCompact -History $Contents -KeepRecentTurns $keepRecent
+        if ($result.Changed) {
+            Write-Host $result.Message -ForegroundColor Green
+            Write-Host ""
+            Write-Host $result.Summary -ForegroundColor DarkGray
+        } else {
+            Write-Host $result.Message -ForegroundColor Yellow
+        }
         continue
     }
 

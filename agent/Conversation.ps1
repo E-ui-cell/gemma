@@ -351,6 +351,117 @@ function Invoke-GemmaHistoryCompaction {
     return ($History.Count -ne $before)
 }
 
+function Get-GemmaTurnText {
+    param($Turn)
+    $out = [System.Collections.Generic.List[string]]::new()
+    if ($null -eq $Turn -or $null -eq $Turn.parts) { return "" }
+    $role = if ($null -ne $Turn.role) { [string]$Turn.role } else { "?" }
+    foreach ($part in @($Turn.parts)) {
+        if ($null -eq $part) { continue }
+        if ($null -ne $part.text -and -not [string]::IsNullOrWhiteSpace([string]$part.text)) { [void]$out.Add([string]$part.text) }
+        if ($null -ne $part.functionCall) { [void]$out.Add("[tool call: " + [string]$part.functionCall.name + "]") }
+        if ($null -ne $part.functionResponse) { [void]$out.Add("[tool result: " + [string]$part.functionResponse.name + "]") }
+    }
+    if ($out.Count -eq 0) { return "" }
+    return ($role.ToUpperInvariant() + ": " + ($out -join [Environment]::NewLine))
+}
+
+function Get-GemmaTranscriptText {
+    param($Contents, [int]$MaxChars = 200000)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($turn in @($Contents)) {
+        $t = Get-GemmaTurnText -Turn $turn
+        if (-not [string]::IsNullOrWhiteSpace($t)) { [void]$lines.Add($t) }
+    }
+    $text = $lines -join ([Environment]::NewLine + [Environment]::NewLine)
+    if ($text.Length -gt $MaxChars) {
+        $text = "...[earlier conversation truncated]..." + [Environment]::NewLine + [Environment]::NewLine + $text.Substring($text.Length - $MaxChars)
+    }
+    return $text
+}
+
+function Invoke-GemmaSimpleCompletion {
+    param([Parameter(Mandatory = $true)][string]$Prompt, [int]$MaxTokens = 8192)
+    $contents = @(@{ role = "user"; parts = @(@{ text = $Prompt }) })
+    $usingOpenAI = ($script:Provider -eq "openai")
+    $usingNvidia = ($script:Provider -eq "nvidia")
+    if ($usingOpenAI) { $payload = Build-GemmaOpenAIChatPayload -SystemInstruction $null -Contents $contents }
+    elseif ($usingNvidia) { $payload = Build-GemmaNvidiaChatPayload -SystemInstruction $null -Contents $contents }
+    else { $payload = Build-GeminiPayload -SystemInstruction $null -Contents $contents }
+    $payload.stream = $false
+    $payload.max_tokens = $MaxTokens
+    if ($payload.Contains("tools")) { $payload.Remove("tools") }
+    if ($payload.Contains("tool_choice")) { $payload.Remove("tool_choice") }
+    $json = $payload | ConvertTo-Json -Depth 30
+    if ($usingOpenAI) {
+        $keys = @(Get-GemmaOpenAIApiKeys); if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
+        $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
+        $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
+        return [string]$resp.choices[0].message.content
+    } elseif ($usingNvidia) {
+        $keys = @(Get-GemmaNvidiaApiKeys); if ($keys.Count -eq 0) { throw "No NVIDIA API key configured." }
+        $key = [string]$keys[[int]($script:MiraNvidiaApiKeyIndex % $keys.Count)]
+        $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
+        return [string]$resp.choices[0].message.content
+    } else {
+        $keys = @(Get-GeminiApiKeys); if ($keys.Count -eq 0) { throw "No Gemini API key configured." }
+        $key = [string]$keys[[int]($script:MiraGeminiApiKeyIndex % $keys.Count)]
+        $model = [string]$script:MODEL
+        $uri = "https://generativelanguage.googleapis.com/v1beta/models/$($model):generateContent"
+        $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 180 -ErrorAction Stop
+        $cands = $resp.candidates; if ($null -eq $cands -or $cands.Count -eq 0) { throw "Gemini returned no candidates." }
+        $text = ""; foreach ($part in @($cands[0].content.parts)) { if ($null -ne $part.text) { $text += [string]$part.text } }
+        return $text
+    }
+}
+
+$script:GemmaCompactTemplate = ("## Objective" + [Environment]::NewLine +
+    "- [what the user is trying to accomplish]" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Requirements" + [Environment]::NewLine +
+    "- [constraints, preferences, scope boundaries, or (none)]" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Decisions" + [Environment]::NewLine +
+    "- [decisions already made and why, or (none)]" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Work State" + [Environment]::NewLine +
+    "### Completed" + [Environment]::NewLine + "- [done goals, or (none)]" + [Environment]::NewLine +
+    "### Active" + [Environment]::NewLine + "- [in-progress goals, or (none)]" + [Environment]::NewLine +
+    "### Blocked" + [Environment]::NewLine + "- [blockers, or (none)]" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Next Move" + [Environment]::NewLine + "1. [ordered next actions, or (none)]" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Relevant Files" + [Environment]::NewLine + "- `[path]`: [why it matters] (max 15, most important first, or (none))" + [Environment]::NewLine + [Environment]::NewLine +
+    "## Important Context" + [Environment]::NewLine + "- [facts needed to continue that cannot be recovered from files, or (none)]")
+
+function Invoke-GemmaCompact {
+    param([Parameter(Mandatory = $true)][System.Collections.ArrayList]$History, [int]$KeepRecentTurns = 6)
+    $before = Get-GemmaHistoryEstimatedTokens -Contents $History
+    if ($History.Count -le $KeepRecentTurns) { return [pscustomobject]@{ Changed = $false; Message = "Nothing to compact (history too short)." } }
+    $transcript = Get-GemmaTranscriptText -Contents $History
+    if ([string]::IsNullOrWhiteSpace($transcript)) { return [pscustomobject]@{ Changed = $false; Message = "Nothing to compact (empty history)." } }
+    $nl = [Environment]::NewLine
+    $prompt = "Summarize the conversation below into a structured summary that will be given to another agent to resume the work. Summarize only what the user and assistant said and did." + $nl + $nl +
+        "You MUST use exactly this format (omit sections that do not apply; no commentary):" + $nl + $nl +
+        $script:GemmaCompactTemplate + $nl + $nl +
+        "Rules:" + $nl +
+        "- Terse single-line bullets, not prose." + $nl +
+        "- Preserve exact file paths, symbols, commands, error strings, URLs, identifiers." + $nl +
+        "- Carry forward only unresolved requests; preserve exact wording of open questions." + $nl +
+        "- Preserve workflow state: uncommitted / committed / pushed / under review / merged." + $nl +
+        "- Do not mention the summary process or that context was compacted." + $nl +
+        "- Do not continue the task or call tools. Return only the structured summary." + $nl + $nl +
+        "CONVERSATION:" + $nl + $transcript
+    $summary = Invoke-GemmaSimpleCompletion -Prompt $prompt -MaxTokens 8192
+    if ([string]::IsNullOrWhiteSpace($summary)) { return [pscustomobject]@{ Changed = $false; Message = "Compact failed: model returned no summary." } }
+    $keepFrom = [Math]::Max(0, $History.Count - $KeepRecentTurns)
+    while ($keepFrom -gt 0 -and [string]$History[$keepFrom].role -ne "user") { $keepFrom-- }
+    $tail = [System.Collections.ArrayList]::new()
+    for ($i = $keepFrom; $i -lt $History.Count; $i++) { [void]$tail.Add($History[$i]) }
+    $History.Clear()
+    [void]$History.Add(@{ role = "user"; parts = @(@{ text = "[Previous conversation summarized for context. Continue from this summary.]" }) })
+    [void]$History.Add(@{ role = "model"; parts = @(@{ text = [string]$summary }) })
+    foreach ($t in $tail) { [void]$History.Add($t) }
+    $after = Get-GemmaHistoryEstimatedTokens -Contents $History
+    $msg = ("Compacted: ~{0} -> ~{1} est. tokens ({2} turns kept verbatim)." -f $before, $after, $tail.Count)
+    return [pscustomobject]@{ Changed = $true; Message = $msg; Summary = [string]$summary }
+}
+
 function Rollback-MiraTurn {
     param(
         [System.Collections.ArrayList]$History,
