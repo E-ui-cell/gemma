@@ -591,10 +591,12 @@ function Invoke-GemmaForegroundPowerShell {
     $async = $null
     $cancelled = $false
     $timedOut = $false
+    $autoBackground = $false
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     $frames = @('|','/','-','\')
     $frameIndex = 0
     $timeoutSeconds = [int]$MIRA_COMMAND_TIMEOUT_SECONDS
+    $autoBackgroundSeconds = [int]$MIRA_AUTO_BACKGROUND_SECONDS
     try {
         $async = $powershell.BeginInvoke($input, $output)
         $deadline = if ($timeoutSeconds -gt 0) { [DateTime]::UtcNow.AddSeconds($timeoutSeconds) } else { [DateTime]::MaxValue }
@@ -612,6 +614,10 @@ function Invoke-GemmaForegroundPowerShell {
                 break
             }
             $frame = $frames[$frameIndex % $frames.Length]
+            if ($autoBackgroundSeconds -gt 0 -and $stopwatch.Elapsed.TotalSeconds -ge $autoBackgroundSeconds) {
+                $autoBackground = $true
+                break
+            }
             $frameIndex++
             $elapsed = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
             Write-Host (([string][char]13) + ("  {0} running {1}s  Ctrl+C to stop   " -f $frame, $elapsed)) -NoNewline -ForegroundColor DarkGray
@@ -622,6 +628,20 @@ function Invoke-GemmaForegroundPowerShell {
             try { $powershell.Stop() } catch {}
         }
         try { $null = $powershell.EndInvoke($async) } catch {}
+        if ($autoBackground) {
+            # Stop foreground polling but keep the command running in background
+            $bgCommand = $Command
+            $jobResult = Invoke-GemmaBackgroundPowerShellStart -Command $bgCommand
+            $jobId = $jobResult.Id
+            Write-Host ("    auto-backgrounded after {0}s; job id {1}. Use get_background_output (job_id={1}) to read progress, stop_background_command to stop." -f $autoBackgroundSeconds, $jobId) -ForegroundColor DarkCyan
+            return @{
+                approved = $true
+                background = $true
+                job_id = $jobId
+                status = 'running'
+                output = ('Background command started with job id {0}. Use get_background_output (job_id={0}) to read progress and stop_background_command to stop.' -f $jobId)
+            }
+        }
     } finally {
         $stopwatch.Stop()
         Clear-GemmaLiveLine

@@ -1,4 +1,4 @@
-﻿# WINDOWS POWERSHELL 5.1
+# WINDOWS POWERSHELL 5.1
 # ==============================================================================
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # Keep Windows PowerShell 5.1's existing console behavior. PowerShell 7 can
@@ -19,7 +19,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # CONFIGURATION & PERSONA INJECTION
 # ==============================================================================
 # ==============================================================================
-# USER CONFIGURATION РІР‚вЂќ all runtime defaults are centralized here
+# USER CONFIGURATION Р Р†Р вЂљРІР‚Сњ all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
 $MIRA_DEFAULT_PROVIDER = if ($env:MIRA_PROVIDER) { $env:MIRA_PROVIDER } elseif ($env:MIRA_DEFAULT_PROVIDER) { $env:MIRA_DEFAULT_PROVIDER } else { 'nvidia' }          # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
@@ -34,7 +34,7 @@ $MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA N
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
-$MIRA_TEMPERATURE = $null                   # 0.0РІР‚вЂњ2.0 where supported
+$MIRA_TEMPERATURE = $null                   # 0.0Р Р†Р вЂљРІР‚Сљ2.0 where supported
 $MIRA_TOP_P = $null
 $MIRA_TOP_K = $null
 $MIRA_MAX_OUTPUT_TOKENS = $null
@@ -85,21 +85,24 @@ For quick weather, public IP, and command help, use quick_web when appropriate: 
 $MIRA_DEFAULT_SAFETY_THRESHOLD = 'BLOCK_NONE'
 
 # Limits and console behavior
-$MIRA_MAX_TOOL_ROUNDS = 7932
-$MIRA_COMMAND_TIMEOUT_SECONDS = 600             # 0 disables the foreground command timeout
-$MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 20000
-$MIRA_MAX_COMMAND_OUTPUT_CHARS = 20000
-$MIRA_MAX_SEARCH_OUTPUT_CHARS = 24000
+$MIRA_MAX_TOOL_ROUNDS = -1   # -1 = unlimited tool rounds per turn
+$MIRA_COMMAND_TIMEOUT_SECONDS = 0   # 0 = disabled; no foreground command timeout
+$MIRA_MAX_POWERSHELL_OUTPUT_CHARS = -1   # -1 = no output truncation
+$MIRA_MAX_COMMAND_OUTPUT_CHARS = -1   # -1 = no output truncation
+$MIRA_MAX_SEARCH_OUTPUT_CHARS = -1   # -1 = no output truncation
 $MIRA_MAX_HISTORY = 500
 $MIRA_POWERSHELL_OUTPUT_WIDTH = 240
 $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
-# API KEY ROTATION РІР‚вЂќ explicit candidates only. No environment-variable discovery.
+
+# Auto-background a single command after this many seconds (0 = disabled)
+$MIRA_AUTO_BACKGROUND_SECONDS = 60   # 60s = auto-background long commands
+# API KEY ROTATION Р Р†Р вЂљРІР‚Сњ explicit candidates only. No environment-variable discovery.
 # Each entry is one account/key candidate; order is the rotation order.
 $script:GeminiApiKeys = @(
-    $env:GEMINI_API_KEY_PRIMARY  # API 1 РІР‚вЂќ primary account
+    $env:GEMINI_API_KEY_PRIMARY  # API 1 Р Р†Р вЂљРІР‚Сњ primary account
     $env:GEMINI_API48     # API 2
 ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
     ForEach-Object { ([string]$_).Trim() }
@@ -272,3 +275,6 @@ $script:AntigravityWebSearchModelIds = $null
 $script:AntigravityCapabilityProbeAttempted = $false
 
 
+
+# Auto-background a single command after this many seconds (0 = disabled)
+ = 60  # 60s = auto-background long commands
