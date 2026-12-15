@@ -15,6 +15,7 @@ function Add-GemmaModelCatalogEntry {
         $displayName = $id
     } elseif ($null -ne $Item) {
         if ($null -ne $Item.name) { $id = [string]$Item.name }
+        if ([string]::IsNullOrWhiteSpace($id) -and $null -ne $Item.id) { $id = [string]$Item.id }
         if ($null -ne $Item.displayName) { $displayName = [string]$Item.displayName }
         if ([string]::IsNullOrWhiteSpace($id) -and $null -ne $Item.modelId) { $id = [string]$Item.modelId }
         if ([string]::IsNullOrWhiteSpace($displayName)) { $displayName = $id }
@@ -37,7 +38,20 @@ function Add-GemmaModelCatalogEntry {
     })
 }
 
+$script:GemmaModelCatalogCache = $null
+$script:GemmaModelCatalogCacheAt = [DateTime]::MinValue
+$script:GemmaProviderCompletionCache = @{}
+$script:GemmaModelPickerEnterStopwatch = $null
+$script:GemmaModelPickerFinalizeMilliseconds = $null
+
 function Get-GemmaModelCatalog {
+    param([switch]$Refresh)
+
+    if (-not $Refresh -and $null -ne $script:GemmaModelCatalogCache -and
+        ((Get-Date) - $script:GemmaModelCatalogCacheAt).TotalMinutes -lt 5) {
+        return $script:GemmaModelCatalogCache
+    }
+
     $models = New-Object 'System.Collections.Generic.List[object]'
     $seen = @{}
     $statuses = @{}
@@ -58,8 +72,7 @@ function Get-GemmaModelCatalog {
 
     # Antigravity OAuth has its own catalogue and must not be conflated with
     # the Gemini Developer API catalogue.
-    $antigravityTokenPath = Get-AntigravityTokenPath
-    if (Test-Path -LiteralPath $antigravityTokenPath -PathType Leaf) {
+    if (@(Get-AntigravityTokenFiles).Count -gt 0) {
         try {
             $antigravityModels = @(Get-AntigravityModels)
             foreach ($item in $antigravityModels) {
@@ -98,10 +111,201 @@ function Get-GemmaModelCatalog {
         $statuses['gemini'] = 'No Gemini API key configured'
     }
 
-    return [pscustomobject]@{
+    $groqKeys = @(Get-GroqApiKeys)
+    if ($groqKeys.Count -gt 0) {
+        try {
+            $groqModels = @(Get-GroqModels)
+            foreach ($item in $groqModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'groq' -Item $item
+            }
+            if ($groqModels.Count -eq 0) { $statuses['groq'] = 'No selectable chat models returned' }
+        } catch {
+            $statuses['groq'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    } else {
+        $statuses['groq'] = 'No Groq API key configured'
+    }
+
+    $nvidiaKeys = @()
+    if (Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) { $nvidiaKeys = @(Get-NvidiaApiKeys) }
+    if ($nvidiaKeys.Count -gt 0) {
+        try {
+            $nvidiaModels = @(Get-NvidiaModels)
+            foreach ($item in $nvidiaModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'nvidia' -Item $item
+            }
+            if ($nvidiaModels.Count -eq 0) { $statuses['nvidia'] = 'No selectable chat models returned' }
+        } catch {
+            $statuses['nvidia'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    } else {
+        $statuses['nvidia'] = 'No NVIDIA API key configured'
+    }
+
+    if (Get-Command Get-OpenCodeModels -ErrorAction SilentlyContinue) {
+        try {
+            $openCodeModels = @(Get-OpenCodeModels)
+            foreach ($item in $openCodeModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'opencode' -Item $item
+            }
+            if ($openCodeModels.Count -eq 0) { $statuses['opencode'] = 'OpenCode server not found or no free models returned' }
+        } catch {
+            $statuses['opencode'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    }
+
+    if (Get-Command Get-ProxyClientModels -ErrorAction SilentlyContinue) {
+        try {
+            $proxyClientModels = @(Get-ProxyClientModels)
+            foreach ($item in $proxyClientModels) {
+                Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'proxy' -Item $item
+            }
+            if ($proxyClientModels.Count -eq 0) { $statuses['proxy'] = 'Local proxy unreachable or returned no models' }
+        } catch {
+            $statuses['proxy'] = 'Unavailable: ' + [string]$_.Exception.Message
+        }
+    }
+
+    $catalog = [pscustomobject]@{
         Models = @($models.ToArray())
         ProviderStatuses = $statuses
     }
+    $script:GemmaModelCatalogCache = $catalog
+    $script:GemmaModelCatalogCacheAt = Get-Date
+    return $catalog
+}
+
+function Get-GemmaProviderCompletionModels {
+    param([ValidateSet('openai','antigravity','gemini','groq','nvidia','opencode','proxy')][string]$Provider)
+
+    $now = Get-Date
+    if ($null -ne $script:GemmaModelCatalogCache -and
+        (($now - $script:GemmaModelCatalogCacheAt).TotalMinutes -lt 5)) {
+        return @($script:GemmaModelCatalogCache.Models | Where-Object { [string]$_.provider -eq $Provider })
+    }
+
+    if ($null -ne $script:GemmaProviderCompletionCache[$Provider] -and
+        (($now - $script:GemmaProviderCompletionCache[$Provider].At).TotalMinutes -lt 5)) {
+        return @($script:GemmaProviderCompletionCache[$Provider].Models)
+    }
+
+    $models = New-Object 'System.Collections.Generic.List[object]'
+    $seen = @{}
+    try {
+        switch ($Provider) {
+            'openai' {
+                if (@(Get-GemmaOpenAIApiKeys).Count -gt 0) {
+                    Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'openai' -Item ([pscustomobject]@{ name = [string]$MIRA_OPENAI_DEFAULT_MODEL })
+                }
+            }
+            'antigravity' {
+                if (@(Get-AntigravityTokenFiles).Count -gt 0) {
+                    foreach ($item in @(Get-AntigravityModels)) {
+                        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'antigravity' -Item $item
+                    }
+                }
+            }
+            'gemini' {
+                if (@(Get-GeminiApiKeys).Count -gt 0) {
+                    $originalProvider = [string]$script:Provider
+                    try {
+                        $script:Provider = 'gemini'
+                        foreach ($item in @(Get-GeminiModels)) {
+                            Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'gemini' -Item $item
+                        }
+                    } finally {
+                        $script:Provider = $originalProvider
+                    }
+                }
+            }
+            'groq' {
+                if (@(Get-GroqApiKeys).Count -gt 0) {
+                    foreach ($item in @(Get-GroqModels)) {
+                        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'groq' -Item $item
+                    }
+                }
+            }
+            'nvidia' {
+                if ((Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) -and @(Get-NvidiaApiKeys).Count -gt 0) {
+                    foreach ($item in @(Get-NvidiaModels)) {
+                        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'nvidia' -Item $item
+                    }
+                }
+            }
+            'opencode' {
+                if (Get-Command Get-OpenCodeModels -ErrorAction SilentlyContinue) {
+                    foreach ($item in @(Get-OpenCodeModels)) {
+                        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'opencode' -Item $item
+                    }
+                }
+            }
+            'proxy' {
+                if (Get-Command Get-ProxyClientModels -ErrorAction SilentlyContinue) {
+                    foreach ($item in @(Get-ProxyClientModels)) {
+                        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'proxy' -Item $item
+                    }
+                }
+            }
+        }
+    } catch {
+        # Completion must not block the editor with provider errors.
+    }
+
+    $result = @($models.ToArray())
+    $script:GemmaProviderCompletionCache[$Provider] = @{ At = $now; Models = $result }
+    return $result
+}
+
+function Get-GemmaModelCompletionCandidates {
+    param([string]$Prefix = '')
+
+    $prefixValue = [string]$Prefix
+    $values = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($providerId in @('openai','antigravity','gemini','groq','nvidia','nim','opencode','proxy')) {
+        [void]$values.Add($providerId + ':')
+    }
+
+    $providerMatch = [regex]::Match($prefixValue,'^(openai|antigravity|gemini|groq|nvidia|nim|opencode|proxy):')
+    if ($providerMatch.Success) {
+        $providerId = $providerMatch.Groups[1].Value.ToLowerInvariant()
+        if ($providerId -eq 'nim') { $providerId = 'nvidia' }
+        foreach ($model in @(Get-GemmaProviderCompletionModels -Provider $providerId)) {
+            [void]$values.Add([string]$model.provider + ':' + [string]$model.name)
+        }
+    } elseif ($null -ne $script:GemmaModelCatalogCache -and
+        ((Get-Date) - $script:GemmaModelCatalogCacheAt).TotalMinutes -lt 5) {
+        foreach ($model in @($script:GemmaModelCatalogCache.Models)) {
+            [void]$values.Add([string]$model.provider + ':' + [string]$model.name)
+        }
+    }
+
+    $seenValues = @{}
+    foreach ($value in $values) {
+        if (-not $value.StartsWith($prefixValue,[StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($value -ieq $prefixValue) { continue }
+        $key = $value.ToLowerInvariant()
+        if ($seenValues.ContainsKey($key)) { continue }
+        $seenValues[$key] = $true
+        $value
+    }
+}
+
+function Clear-GemmaModelMenu {
+    param(
+        [int]$Top,
+        [int]$Height,
+        [int]$Width
+    )
+
+    $bufferHeight = [Console]::BufferHeight
+    $clearWidth = [Math]::Max(1,$Width)
+    for ($rowIndex = 0; $rowIndex -lt $Height; $rowIndex++) {
+        $targetRow = $Top + $rowIndex
+        if ($targetRow -lt 0 -or $targetRow -ge $bufferHeight) { continue }
+        [Console]::SetCursorPosition(0,$targetRow)
+        [Console]::Write((' ' * $clearWidth))
+    }
+    [Console]::SetCursorPosition(0,[Math]::Min($Top,$bufferHeight - 1))
 }
 
 function Read-GemmaModelSelection {
@@ -117,7 +321,11 @@ function Read-GemmaModelSelection {
     $providerDefinitions = @(
         [pscustomobject]@{ Id = 'openai'; Label = 'OpenAI' },
         [pscustomobject]@{ Id = 'antigravity'; Label = 'Antigravity' },
-        [pscustomobject]@{ Id = 'gemini'; Label = 'Google AI Studio API' }
+        [pscustomobject]@{ Id = 'gemini'; Label = 'Google AI Studio API' },
+        [pscustomobject]@{ Id = 'groq'; Label = 'Groq' },
+        [pscustomobject]@{ Id = 'nvidia'; Label = 'NVIDIA NIM' },
+        [pscustomobject]@{ Id = 'opencode'; Label = 'OpenCode' },
+        [pscustomobject]@{ Id = 'proxy'; Label = 'Local Proxy' }
     )
 
     $displayRows = New-Object 'System.Collections.Generic.List[object]'
@@ -156,7 +364,7 @@ function Read-GemmaModelSelection {
                 [void]$displayRows.Add([pscustomobject]@{
                     Kind = 'model'
                     Provider = $provider.Id
-                    Text = [string]$modelList[$modelIndex].name
+                    Text = ([string]$modelList[$modelIndex].provider + ':' + [string]$modelList[$modelIndex].name)
                     ModelIndex = [int]$modelIndex
                 })
             }
@@ -207,12 +415,12 @@ function Read-GemmaModelSelection {
                     $marker = if ($modelIndex -eq $selectedIndex) { '  [CURRENT]' } else { '' }
                     $modelEntry = $modelList[$modelIndex]
                     $legacyNote = if ($modelEntry.legacyAccessRestricted) { '  [legacy access]' } else { '' }
-                    Write-Host ('    {0,3}. {1}{2}{3}' -f $number,$modelEntry.name,$legacyNote,$marker)
+                    Write-Host ('    {0,3}. {1}:{2}{3}{4}' -f $number,$modelEntry.provider,$modelEntry.name,$legacyNote,$marker)
                 }
             }
         }
 
-        $selection = Read-Host 'Select model number or exact model ID; Enter cancels'
+        $selection = Read-Host 'Select model number or exact provider:model ID; Enter cancels'
         if ([string]::IsNullOrWhiteSpace($selection)) { return -1 }
         $selection = $selection.Trim() -replace '^models/',''
         if ($selection -match '^\d+$') {
@@ -221,9 +429,18 @@ function Read-GemmaModelSelection {
             return -1
         }
 
+        $selectionProvider = $null
+        $selectionModel = $selection
+        if ($selection -match '^(openai|antigravity|gemini|groq|nvidia|nim|opencode|proxy|google-ai-studio):(.+)$') {
+            $selectionProvider = $matches[1].ToLowerInvariant()
+            if ($selectionProvider -eq 'google-ai-studio') { $selectionProvider = 'gemini' }
+            elseif ($selectionProvider -eq 'nim') { $selectionProvider = 'nvidia' }
+            $selectionModel = $matches[2]
+        }
         $matchingIndices = @(
             for ($i = 0; $i -lt $modelList.Count; $i++) {
-                if ([string]$modelList[$i].name -ieq $selection) { $i }
+                if ([string]$modelList[$i].name -ieq $selectionModel -and
+                    ($null -eq $selectionProvider -or [string]$modelList[$i].provider -eq $selectionProvider)) { $i }
             }
         )
         if ($matchingIndices.Count -eq 1) { return [int]$matchingIndices[0] }
@@ -245,14 +462,14 @@ function Read-GemmaModelSelection {
     $spaceBelow = $viewportBottom - $top
     if ($spaceBelow -lt ($menuHeight + 1)) {
         $paddingRows = ($menuHeight + 1) - $spaceBelow
-        [Console]::Write(([Environment]::NewLine * $paddingRows))
-        $top = [Console]::CursorTop
+        $top = [Math]::Max($windowTop, $top - $paddingRows)
     }
 
     $oldForeground = [Console]::ForegroundColor
     $oldBackground = [Console]::BackgroundColor
     $cancelled = $false
     $confirmed = $false
+    $pendingKeys = New-Object 'System.Collections.Generic.Queue[object]'
 
     function Draw-GemmaModelMenu {
         $first = [Math]::Max(0,[Math]::Min(
@@ -306,7 +523,7 @@ function Read-GemmaModelSelection {
                 $marker = if ($row.ModelIndex -eq $selectedIndex) { '>' } else { ' ' }
                 $current = if ([string]$model.provider -eq $CurrentProvider -and [string]$model.name -ieq $CurrentModel) { '  [current]' } else { '' }
                 $legacyNote = if ($model.legacyAccessRestricted) { '  [legacy access]' } else { '' }
-                $line = ('    {0} {1}{2}{3}' -f $marker,$model.name,$legacyNote,$current)
+                $line = ('    {0} {1}:{2}{3}{4}' -f $marker,$model.provider,$model.name,$legacyNote,$current)
                 $isSelected = ($row.ModelIndex -eq $selectedIndex)
                 if ($isSelected) {
                     [Console]::ForegroundColor = [ConsoleColor]::White
@@ -333,15 +550,29 @@ function Read-GemmaModelSelection {
     try {
         Draw-GemmaModelMenu
         while (-not $confirmed -and -not $cancelled) {
-            $key = [Console]::ReadKey($true)
+            if ($pendingKeys.Count -gt 0) { $key = $pendingKeys.Dequeue() } else { $key = [Console]::ReadKey($true) }
             $character = [char]::ToLowerInvariant($key.KeyChar)
 
             if ($key.Key -eq [ConsoleKey]::UpArrow -or $character -eq 'k') {
-                $selectedIndex = [Math]::Max(0,$selectedIndex - 1)
+                $repeatCount = 1
+                while ([Console]::KeyAvailable) {
+                    $nextKey = [Console]::ReadKey($true)
+                    $nextCharacter = [char]::ToLowerInvariant($nextKey.KeyChar)
+                    if ($nextKey.Key -eq [ConsoleKey]::UpArrow -or $nextCharacter -eq 'k') { $repeatCount++; continue }
+                    $pendingKeys.Enqueue($nextKey); break
+                }
+                $selectedIndex = [Math]::Max(0,$selectedIndex - $repeatCount)
                 $selectedDisplayIndex = $modelRowIndices[$selectedIndex]
                 Draw-GemmaModelMenu
             } elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $character -eq 'j') {
-                $selectedIndex = [Math]::Min($modelList.Count - 1,$selectedIndex + 1)
+                $repeatCount = 1
+                while ([Console]::KeyAvailable) {
+                    $nextKey = [Console]::ReadKey($true)
+                    $nextCharacter = [char]::ToLowerInvariant($nextKey.KeyChar)
+                    if ($nextKey.Key -eq [ConsoleKey]::DownArrow -or $nextCharacter -eq 'j') { $repeatCount++; continue }
+                    $pendingKeys.Enqueue($nextKey); break
+                }
+                $selectedIndex = [Math]::Min($modelList.Count - 1,$selectedIndex + $repeatCount)
                 $selectedDisplayIndex = $modelRowIndices[$selectedIndex]
                 Draw-GemmaModelMenu
             } elseif ($key.Key -eq [ConsoleKey]::Home) {
@@ -361,6 +592,9 @@ function Read-GemmaModelSelection {
                 $selectedDisplayIndex = $modelRowIndices[$selectedIndex]
                 Draw-GemmaModelMenu
             } elseif ($key.Key -eq [ConsoleKey]::Enter) {
+                if ([string]$env:MIRA_PROFILE_MODEL_SWITCH -eq '1') {
+                    $script:GemmaModelPickerEnterStopwatch = [Diagnostics.Stopwatch]::StartNew()
+                }
                 $confirmed = $true
             } elseif ($key.Key -eq [ConsoleKey]::Escape -or $character -eq 'q') {
                 $cancelled = $true
@@ -370,9 +604,16 @@ function Read-GemmaModelSelection {
         [Console]::ForegroundColor = $oldForeground
         [Console]::BackgroundColor = $oldBackground
         try {
-            [Console]::SetCursorPosition(0,[Math]::Min($top + $menuHeight,[Console]::BufferHeight - 1))
-        } catch {}
+            Clear-GemmaModelMenu -Top $top -Height $menuHeight -Width ([Math]::Max(1,[Console]::WindowWidth - 1))
+        } catch {
+            try { [Console]::SetCursorPosition(0,[Math]::Min($top,[Console]::BufferHeight - 1)) } catch {}
+        }
         [Console]::WriteLine()
+        if ($null -ne $script:GemmaModelPickerEnterStopwatch) {
+            $script:GemmaModelPickerEnterStopwatch.Stop()
+            $script:GemmaModelPickerFinalizeMilliseconds = [long]$script:GemmaModelPickerEnterStopwatch.ElapsedMilliseconds
+            $script:GemmaModelPickerEnterStopwatch = $null
+        }
     }
 
     if ($cancelled) { return -1 }
@@ -381,15 +622,21 @@ function Read-GemmaModelSelection {
 
 function Set-GemmaActiveModel {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','antigravity','gemini')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','antigravity','gemini','groq','nvidia','opencode','proxy')][string]$Provider,
         [Parameter(Mandatory = $true)][string]$Model
     )
+
+    $profileSwitchTiming = ([string]$env:MIRA_PROFILE_MODEL_SWITCH -eq '1')
+    $switchStopwatch = $null
+    if ($profileSwitchTiming) { $switchStopwatch = [Diagnostics.Stopwatch]::StartNew() }
+    $validationMilliseconds = 0
+    $stateMilliseconds = 0
 
     if ($Provider -eq 'openai' -and @(Get-GemmaOpenAIApiKeys).Count -eq 0) {
         Write-Host '[OpenAI API key is not configured. Add a key to the explicit OpenAI key list in Defaults.ps1.]' -ForegroundColor Yellow
         return $false
     }
-    if ($Provider -eq 'antigravity' -and -not (Test-Path -LiteralPath (Get-AntigravityTokenPath) -PathType Leaf)) {
+    if ($Provider -eq 'antigravity' -and @(Get-AntigravityTokenFiles).Count -eq 0) {
         Write-Host '[Antigravity is not authenticated. Run .auth login first.]' -ForegroundColor Yellow
         return $false
     }
@@ -397,37 +644,70 @@ function Set-GemmaActiveModel {
         Write-Host '[Google AI Studio API key is not configured. Add a key to the explicit Gemini key list in Defaults.ps1.]' -ForegroundColor Yellow
         return $false
     }
+    if ($Provider -eq 'groq' -and @(Get-GroqApiKeys).Count -eq 0) {
+        Write-Host '[Groq API key is not configured. Add GROQ_APIJ or GROQ_API_KEY to the explicit Groq key list in Defaults.ps1.]' -ForegroundColor Yellow
+        return $false
+    }
+    if ($Provider -eq 'nvidia' -and (@(Get-NvidiaApiKeys).Count -eq 0)) {
+        Write-Host '[NVIDIA API key is not configured. Add NVIDIA_API_KEY or NVIDIA_APIJ.]' -ForegroundColor Yellow
+        return $false
+    }
+    if ($Provider -eq 'opencode' -and (-not (Get-Command Get-GemmaOpenCodeServerUrl -ErrorAction SilentlyContinue) -or -not (Get-GemmaOpenCodeServerUrl))) {
+        Write-Host '[OpenCode server not found. Start OpenCode locally or set MIRA_OPENCODE_SERVER_URL.]' -ForegroundColor Yellow
+        return $false
+    }
+
+    if ($profileSwitchTiming) { $validationMilliseconds = [long]$switchStopwatch.ElapsedMilliseconds }
 
     $script:Provider = $Provider
     $script:MODEL = $Model
+    if ($profileSwitchTiming) { $stateMilliseconds = [long]$switchStopwatch.ElapsedMilliseconds - $validationMilliseconds }
 
     $providerLabel = switch ($Provider) {
         'openai' { 'OpenAI' }
         'antigravity' { 'Antigravity' }
         'gemini' { 'Google AI Studio API' }
+        'groq' { 'Groq' }
+        'nvidia' { 'NVIDIA' }
+        'opencode' { 'OpenCode' }
+        'proxy' { 'Local Proxy' }
     }
-    Write-Host (([Environment]::NewLine) + '[Provider: ' + $providerLabel + ' | Model: ' + $script:MODEL + ']') -ForegroundColor Green
     $effortStatus = Get-GemmaEffortStatusText -Provider $Provider -Model $Model
-    Write-Host "[Reasoning effort: $effortStatus]" -ForegroundColor DarkGray
+    if (-not $script:GemmaSuppressConsoleOutput -and -not $script:CommandMode -and -not $script:OneShot) {
+        Write-Host (([Environment]::NewLine) + '[Provider: ' + $providerLabel + ' | Model: ' + $script:MODEL + ']') -ForegroundColor Green
+        Write-Host "[Reasoning effort: $effortStatus]" -ForegroundColor DarkGray
+    }
+    if ($profileSwitchTiming) {
+        $totalMilliseconds = [long]$switchStopwatch.ElapsedMilliseconds
+        $statusMilliseconds = $totalMilliseconds - $validationMilliseconds - $stateMilliseconds
+        $menuMilliseconds = if ($null -ne $script:GemmaModelPickerFinalizeMilliseconds) {
+            [string]$script:GemmaModelPickerFinalizeMilliseconds
+        } else {
+            'n/a'
+        }
+        Write-Host (('[GEMMA model switch] menu-finalize={0} ms | credential-check={1} ms | state={2} ms | status={3} ms | setter-total={4} ms' -f $menuMilliseconds,$validationMilliseconds,$stateMilliseconds,$statusMilliseconds,$totalMilliseconds)) -ForegroundColor DarkGray
+    }
     return $true
 }
 
 function Invoke-GemmaModelPicker {
     param([string]$RequestedModel = '')
 
+    $script:GemmaModelPickerEnterStopwatch = $null
+    $script:GemmaModelPickerFinalizeMilliseconds = $null
     $requested = ([string]$RequestedModel).Trim()
     $explicitProvider = $null
     $requestedId = $requested
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
-        if ($requested -match '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
+        if ($requested -match '^(openai|antigravity|gemini|groq|nvidia|nim|opencode|proxy|google-ai-studio|googleai|aistudio)[:/]?$') {
             Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
             return
         }
 
         $providerMatch = [regex]::Match(
             $requested,
-            '^(openai|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
+            '^(openai|antigravity|gemini|groq|nvidia|nim|opencode|proxy|google-ai-studio|googleai|aistudio)[:/](.+)$',
             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
         )
         if ($providerMatch.Success) {
@@ -436,10 +716,19 @@ function Invoke-GemmaModelPicker {
             switch ($providerName) {
                 'openai' { $explicitProvider = 'openai' }
                 'antigravity' { $explicitProvider = 'antigravity' }
+                'groq' { $explicitProvider = 'groq' }
+                'opencode' { $explicitProvider = 'opencode' }
+                'proxy' { $explicitProvider = 'proxy' }
+                { $_ -in @('nvidia','nim') } { $explicitProvider = 'nvidia' }
                 { $_ -in @('gemini','google-ai-studio','googleai','aistudio') } { $explicitProvider = 'gemini' }
             }
         }
         $requestedId = $requestedId -replace '^models/',''
+
+        if ($null -ne $explicitProvider) {
+            [void](Set-GemmaActiveModel -Provider $explicitProvider -Model $requestedId)
+            return
+        }
 
         if (($null -eq $explicitProvider -or $explicitProvider -eq 'openai') -and
             $requestedId -ieq [string]$MIRA_OPENAI_DEFAULT_MODEL) {
@@ -474,6 +763,10 @@ function Invoke-GemmaModelPicker {
                 Write-Host ('[OpenAI is pinned to ' + [string]$MIRA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
                 return
             }
+            if ($explicitProvider -eq 'groq') {
+                Write-Host ("[Groq model '{0}' is not in the active Groq model catalogue.]" -f $requestedId) -ForegroundColor Yellow
+                return
+            }
             [void](Set-GemmaActiveModel -Provider $explicitProvider -Model $requestedId)
             return
         }
@@ -493,7 +786,8 @@ function Invoke-GemmaModelPicker {
         if ($activeMatches.Count -eq 1) {
             $matchingModels = $activeMatches
         } else {
-            Write-Host ("[Model '{0}' is available from multiple providers. Use .model antigravity:{0} or .model google-ai-studio:{0}.]" -f $requestedId) -ForegroundColor Yellow
+            $qualifiedProviders = @($matchingModels | ForEach-Object { [string]$_.provider + ':' + $requestedId })
+            Write-Host ("[Model '{0}' is available from multiple providers. Use .model {1}.]" -f $requestedId,($qualifiedProviders -join ' or .model ')) -ForegroundColor Yellow
             return
         }
     }

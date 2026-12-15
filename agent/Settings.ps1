@@ -55,18 +55,28 @@ function Invoke-GemmaEffortCommand {
     Write-Host "[Shared effort set to: $script:Effort | active request: $activeEffort]" -ForegroundColor Green
 }
 
+function Get-GemmaSystemPromptNames {
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    [void]$names.Add('default')
+    if (Test-Path -LiteralPath $script:GemmaPromptDirectory -PathType Container) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $script:GemmaPromptDirectory -Filter '*.md' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            $alreadyPresent = $false
+            foreach ($existingName in $names) {
+                if ($existingName -ieq $name) { $alreadyPresent = $true; break }
+            }
+            if (-not $alreadyPresent) { [void]$names.Add($name) }
+        }
+    }
+    return @($names.ToArray())
+}
+
 function Invoke-GemmaSystemPromptCommand {
     param([string]$Argument = '')
 
     $value = $Argument.Trim()
-    $available = @('default')
-    if (Test-Path -LiteralPath $script:GemmaPromptDirectory -PathType Container) {
-        $available += @(
-            Get-ChildItem -LiteralPath $script:GemmaPromptDirectory -Filter '*.md' -File |
-                ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) } |
-                Sort-Object
-        )
-    }
+    $available = @(Get-GemmaSystemPromptNames)
 
     if ([string]::IsNullOrWhiteSpace($value)) {
         Write-Host ("[System prompt: {0}]" -f $script:ActiveSystemPromptName) -ForegroundColor Cyan
@@ -110,7 +120,7 @@ function Invoke-GemmaSystemPromptCommand {
 
 function Add-GemmaUsageRecord {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity')][string]$Provider,
+        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','groq','nvidia','opencode','proxy')][string]$Provider,
         [Parameter(Mandatory=$true)][string]$Model,
         [bool]$Succeeded = $true,
         [int]$InputTokens = 0,
@@ -244,6 +254,10 @@ function Invoke-GemmaUsageCommand {
         'openai' { 'OpenAI' }
         'gemini' { 'Google AI Studio API' }
         'antigravity' { 'Antigravity' }
+        'groq' { 'Groq' }
+        'nvidia' { 'NVIDIA NIM' }
+        'opencode' { 'OpenCode' }
+        'proxy' { 'Local Proxy' }
         default { if ($activeProvider) { $activeProvider } else { 'Unknown provider' } }
     }
 
@@ -271,7 +285,7 @@ function Invoke-GemmaUsageCommand {
     if ($null -ne $stats.LastRequest) {
         $last = $stats.LastRequest
         $keyText = ''
-        if ($last.Provider -in @('openai','gemini') -and $last.KeyCount -gt 0) {
+        if ($last.Provider -in @('openai','gemini','groq') -and $last.KeyCount -gt 0) {
             $triedText = ''
             if (@($last.KeySlotsTried).Count -gt 0) {
                 $triedText = ' (tried ' + ((@($last.KeySlotsTried) | ForEach-Object { [string]$_ }) -join ',') + ')'
@@ -311,6 +325,45 @@ function Invoke-GemmaUsageCommand {
             } else {
                 Write-Host 'OpenAI key candidates: none configured.' -ForegroundColor DarkGray
             }
+        }
+        'groq' {
+            $activeKeys = @(Get-GroqApiKeys)
+            $nextKeyIndex = 0
+            if ($null -ne $script:MiraGroqApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:MiraGroqApiKeyIndex % $activeKeys.Count
+            }
+            if ($activeKeys.Count -gt 0) {
+                Write-Host ("Groq API key candidates: {0} configured | next slot {1}/{2}" -f $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
+            } else {
+                Write-Host 'Groq API key candidates: none configured.' -ForegroundColor DarkGray
+            }
+        }
+        'nvidia' {
+            $activeKeys = @()
+            if (Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) { $activeKeys = @(Get-NvidiaApiKeys) }
+            $nextKeyIndex = 0
+            if ($null -ne $script:MiraNvidiaApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:MiraNvidiaApiKeyIndex % $activeKeys.Count
+            }
+            if ($activeKeys.Count -gt 0) {
+                Write-Host ("NVIDIA API key candidates: {0} configured | next slot {1}/{2}" -f $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
+            } else {
+                Write-Host 'NVIDIA API key candidates: none configured.' -ForegroundColor DarkGray
+            }
+        }
+        'opencode' {
+            $openCodeUrl = ''
+            if (Get-Command Get-GemmaOpenCodeServerUrl -ErrorAction SilentlyContinue) { $openCodeUrl = [string](Get-GemmaOpenCodeServerUrl) }
+            if ($openCodeUrl) {
+                Write-Host ("OpenCode server: {0}" -f $openCodeUrl) -ForegroundColor DarkGray
+            } else {
+                Write-Host 'OpenCode server: not found (set MIRA_OPENCODE_SERVER_URL or start OpenCode locally).' -ForegroundColor Yellow
+            }
+        }
+        'proxy' {
+            $proxyClientUrl = ''
+            if (Get-Command Get-GemmaProxyClientBaseUrl -ErrorAction SilentlyContinue) { $proxyClientUrl = [string](Get-GemmaProxyClientBaseUrl) }
+            Write-Host ("Local proxy endpoint: {0}" -f $proxyClientUrl) -ForegroundColor DarkGray
         }
         'gemini' {
             $activeKeys = @(Get-GeminiApiKeys)
@@ -358,4 +411,135 @@ function Invoke-GemmaUsageCommand {
     }
 
     Write-Host 'Chat/model calls only. Token totals use provider-reported usage; rate-limit headers appear only when returned. .usage sends no API request.' -ForegroundColor DarkGray
+}
+
+function Sync-GemmaConfig {
+    if ($null -eq $script:GemmaConfig) { $script:GemmaConfig = @{} }
+    $script:GemmaConfig.Provider = [string]$script:Provider
+    $script:GemmaConfig.Model = [string]$script:MODEL
+    $script:GemmaConfig.Effort = [string]$script:Effort
+    $script:GemmaConfig.Permission = [string]$script:ExecutionPermission
+    $script:GemmaConfig.Grounding = [bool]$script:GoogleSearchGrounding
+    $script:GemmaConfig.Streaming = [string]$script:StreamingMode
+    $script:GemmaConfig.Verbose = [bool]$script:VerboseOutput
+    $script:GemmaConfig.CommandPrefix = [string]$script:CommandPrefixMode
+    $script:GemmaConfig.ChatMode = [string]$script:ChatMode
+    $script:GemmaConfig.ToolHistory = [string]$script:ToolHistoryMode
+    $script:GemmaConfig.ThinkingFold = [string]$script:ThinkingFoldMode
+    $script:GemmaConfig.Agent = [string]$script:ActiveAgentName
+    $script:GemmaConfig.NoSession = [bool]$script:NoSession
+    try {
+        if ($script:GemmaSettingsPath) {
+            $settingsDirectory = [IO.Path]::GetDirectoryName([string]$script:GemmaSettingsPath)
+            if ($settingsDirectory) { [void][IO.Directory]::CreateDirectory($settingsDirectory) }
+            ($script:GemmaConfig | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath ([string]$script:GemmaSettingsPath) -Encoding UTF8
+        }
+    } catch {}
+}
+
+function Invoke-GemmaCmdStyleCommand {
+    param([string]$Argument = '')
+    $value = ([string]$Argument).Trim().ToLowerInvariant()
+    if (-not $value) { Write-Host "[Command prefix: $($script:CommandPrefixMode)] (dot | slash | both)" -ForegroundColor Cyan; return }
+    if ($value -notin @('dot', 'slash', 'both')) { Write-Host 'Usage: .cmdstyle dot | slash | both' -ForegroundColor Yellow; return }
+    $script:CommandPrefixMode = $value
+    Sync-GemmaConfig
+    Write-Host "[Command prefix set to: $value]" -ForegroundColor Green
+}
+
+function Invoke-GemmaChatModeCommand {
+    param([string]$Argument = '')
+    $value = ([string]$Argument).Trim().ToLowerInvariant()
+    if (-not $value) { Write-Host "[Chat mode: $($script:ChatMode)] (agent | chat | plan)" -ForegroundColor Cyan; return }
+    if ($value -notin @('agent', 'chat', 'plan')) { Write-Host 'Usage: .chat agent | chat | plan' -ForegroundColor Yellow; return }
+    $script:ChatMode = $value
+    Sync-GemmaConfig
+    Write-Host "[Chat mode set to: $value]" -ForegroundColor Green
+}
+
+function Invoke-GemmaToolHistoryCommand {
+    param([string]$Argument = '')
+    $value = ([string]$Argument).Trim().ToLowerInvariant()
+    if (-not $value) { Write-Host "[Tool history: $($script:ToolHistoryMode)] (exclude | prune | keep)" -ForegroundColor Cyan; return }
+    if ($value -notin @('exclude', 'prune', 'keep')) { Write-Host 'Usage: .toolhistory exclude | prune | keep' -ForegroundColor Yellow; return }
+    $script:ToolHistoryMode = $value
+    Sync-GemmaConfig
+    Write-Host "[Tool history set to: $value]" -ForegroundColor Green
+}
+
+function Invoke-GemmaThinkingCommand {
+    param([string]$Argument = '')
+    $value = ([string]$Argument).Trim().ToLowerInvariant()
+    if (-not $value) { Write-Host "[Thinking fold: $($script:ThinkingFoldMode)] (collapsed | live | off)" -ForegroundColor Cyan; return }
+    if ($value -notin @('collapsed', 'live', 'off')) { Write-Host 'Usage: .thinking collapsed | live | off' -ForegroundColor Yellow; return }
+    $script:ThinkingFoldMode = $value
+    Sync-GemmaConfig
+    Write-Host "[Thinking fold set to: $value]" -ForegroundColor Green
+}
+
+function Invoke-GemmaAgentCommand {
+    param([string]$Argument = '')
+    $value = ([string]$Argument).Trim().ToLowerInvariant()
+    $registry = Get-GemmaAgentRegistry
+    if (-not $value -or $value -eq 'list') {
+        Write-Host ("[Agents: {0}] active={1}" -f (($registry.Values | Sort-Object Name | ForEach-Object { $_.Name + '(' + $_.Mode + ')' }) -join ', '), $script:ActiveAgentName) -ForegroundColor Cyan
+        Write-Host 'Usage: .agent <name> | .agent reload' -ForegroundColor DarkGray
+        return
+    }
+    if ($value -eq 'reload') { [void](Get-GemmaAgentRegistry -Refresh); Write-Host '[Agent registry reloaded.]' -ForegroundColor Green; return }
+    [void](Set-GemmaActiveAgent -Name $value)
+    Sync-GemmaConfig
+}
+
+function Invoke-GemmaSettingsCommand {
+    param([string]$Argument = '')
+    Sync-GemmaConfig
+    $parts = @(([string]$Argument).Trim() -split '\s+' | Where-Object { $_ })
+    if ($parts.Count -ge 2) {
+        $key = $parts[0].ToLowerInvariant(); $val = $parts[1]
+        switch ($key) {
+            'cmdstyle' { Invoke-GemmaCmdStyleCommand -Argument $val }
+            'chat' { Invoke-GemmaChatModeCommand -Argument $val }
+            'toolhistory' { Invoke-GemmaToolHistoryCommand -Argument $val }
+            'thinking' { Invoke-GemmaThinkingCommand -Argument $val }
+            'streaming' { Invoke-GemmaStreamingCommand -Argument $val }
+            'verbose' {
+                if ($val -ieq 'on') { $script:VerboseOutput = $true } elseif ($val -ieq 'off') { $script:VerboseOutput = $false }
+                else { Write-Host 'Usage: .settings verbose on|off' -ForegroundColor Yellow; return }
+            }
+            'grounding' { Invoke-GemmaSearchCommand -Argument $val }
+            'effort' { Invoke-GemmaEffortCommand -Argument $val }
+            'permission' { Invoke-GemmaPermissionCommand -Mode $(if ($val -ieq 'autopilot') { 'autopilot' } else { 'ask' }) }
+            default { Write-Host 'Usage: .settings [key value]  keys: cmdstyle chat toolhistory thinking streaming verbose grounding effort permission' -ForegroundColor Yellow; return }
+        }
+        Sync-GemmaConfig
+        return
+    }
+    Write-Host '[GEMMA settings]' -ForegroundColor Cyan
+    foreach ($k in @($script:GemmaConfig.Keys | Sort-Object)) { Write-Host ("  {0,-14} {1}" -f $k, $script:GemmaConfig[$k]) -ForegroundColor Gray }
+    Write-Host 'Change: .settings <key> <value> (see .cmdstyle/.chat/.toolhistory/.thinking)' -ForegroundColor DarkGray
+}
+
+function Invoke-GemmaCompactCommand {
+    param([System.Collections.ArrayList]$Contents)
+    if ($null -eq $Contents -or $Contents.Count -le 20) { Write-Host '[Nothing to compact (<= 20 turns).]' -ForegroundColor Yellow; return }
+    if ($null -eq $script:TurnArchive) { $script:TurnArchive = New-Object 'System.Collections.Generic.List[object]' }
+
+    $cutIndex = $Contents.Count - 20
+    # Advance to a clean user turn (not a functionResponse) so role order and tool pairs stay valid.
+    while ($cutIndex -lt $Contents.Count) {
+        $t = $Contents[$cutIndex]
+        $isCleanUser = ($null -ne $t -and $t.role -eq 'user' -and @($t.parts | Where-Object { $null -ne $_.functionResponse }).Count -eq 0)
+        if ($isCleanUser) { break }
+        $cutIndex++
+    }
+    if ($cutIndex -le 1) { Write-Host '[Nothing safe to compact without splitting active turn.]' -ForegroundColor Yellow; return }
+
+    for ($i = 0; $i -lt $cutIndex; $i++) {
+        try { [void]$script:TurnArchive.Add(($Contents[0] | ConvertTo-Json -Depth 12)) } catch {}
+        $Contents.RemoveAt(0)
+    }
+    $Contents.Insert(0, @{ role = 'user'; parts = @(@{ text = '[System notice: earlier turns were archived to TurnArchive during compaction.]' }) })
+    $Contents.Insert(1, @{ role = 'model'; parts = @(@{ text = '[Understood. Continuing from the retained recent turns.]' }) })
+    Write-Host ("[Compacted {0} earlier turns into TurnArchive; {1} retained.]" -f $cutIndex, ($Contents.Count - 2)) -ForegroundColor Green
 }

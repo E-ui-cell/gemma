@@ -42,18 +42,25 @@ function ConvertTo-GemmaOpenAIMessages {
     }
     if (-not [string]::IsNullOrWhiteSpace($systemText)) { [void]$messages.Add(@{ role='system'; content=$systemText }) }
 
+    $toolBatchIndex = 0
     foreach ($turn in $Contents) {
         if ($null -eq $turn -or $null -eq $turn.parts) { continue }
         if ($turn.role -eq 'user') {
             $toolResponses = @($turn.parts | Where-Object { $null -ne $_.functionResponse })
             if ($toolResponses.Count -gt 0) {
+                $toolResponseIndex = 0
                 foreach ($part in $toolResponses) {
                     $response = $part.functionResponse
                     $toolCallId = [string]$response.id
-                    if ([string]::IsNullOrWhiteSpace($toolCallId)) { $toolCallId = [string]$response.name }
+                    if ([string]::IsNullOrWhiteSpace($toolCallId)) {
+                        $safeName = ([string]$response.name -replace '[^\w]', '_')
+                        $toolCallId = 'call_' + $safeName + '_' + $toolBatchIndex + '_' + $toolResponseIndex
+                    }
+                    $toolResponseIndex++
                     $toolContent = $response.response | ConvertTo-Json -Depth 20 -Compress
                     [void]$messages.Add(@{ role='tool'; tool_call_id=$toolCallId; content=$toolContent })
                 }
+                $toolBatchIndex++
                 continue
             }
             $content = ConvertTo-GemmaOpenAIMessageContent -Parts @($turn.parts)
@@ -69,8 +76,14 @@ function ConvertTo-GemmaOpenAIMessages {
             elseif ($calls.Count -eq 0) { $message.content = '' }
             if ($calls.Count -gt 0) {
                 $toolCalls = New-Object System.Collections.Generic.List[object]
+                $callIndex = 0
                 foreach ($call in $calls) {
-                    $callId = if ($call.id) { [string]$call.id } else { 'call_' + [guid]::NewGuid().ToString('N') }
+                    $callId = [string]$call.id
+                    if (-not $callId) {
+                        $safeName = ([string]$call.name -replace '[^\w]', '_')
+                        $callId = 'call_' + $safeName + '_' + $toolBatchIndex + '_' + $callIndex
+                    }
+                    $callIndex++
                     $arguments = $call.args | ConvertTo-Json -Depth 20 -Compress
                     [void]$toolCalls.Add(@{ id=$callId; type='function'; function=@{ name=[string]$call.name; arguments=$arguments } })
                 }
@@ -117,11 +130,17 @@ function ConvertFrom-GemmaOpenAIResponse {
     param([Parameter(Mandatory=$true)]$OpenAIResponse)
     if ($null -eq $OpenAIResponse.choices -or $OpenAIResponse.choices.Count -eq 0) {
         $detail = if ($OpenAIResponse.error.message) { [string]$OpenAIResponse.error.message } else { 'No choices returned.' }
-        throw "OpenAI returned no chat completion choices. $detail"
+        throw "Chat Completions provider returned no choices. $detail"
     }
     $choice = $OpenAIResponse.choices[0]
     $message = $choice.message
     $parts = New-Object System.Collections.Generic.List[object]
+    if (-not [string]::IsNullOrWhiteSpace([string]$message.reasoning)) {
+        [void]$parts.Add(@{ text=[string]$message.reasoning; thought=$true })
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$message.reasoning_content)) {
+        [void]$parts.Add(@{ text=[string]$message.reasoning_content; thought=$true })
+    }
     if ($null -ne $message.content) {
         if ($message.content -is [string] -and -not [string]::IsNullOrWhiteSpace($message.content)) {
             [void]$parts.Add(@{ text=[string]$message.content })
@@ -130,6 +149,8 @@ function ConvertFrom-GemmaOpenAIResponse {
         }
     }
     foreach ($toolCall in @($message.tool_calls)) {
+        # Text-only Chat Completions omit tool_calls; @($null) still contains one item.
+        if ($null -eq $toolCall) { continue }
         $arguments = @{}
         try { if ($toolCall.function.arguments) { $arguments = [string]$toolCall.function.arguments | ConvertFrom-Json -ErrorAction Stop } }
         catch { $arguments = @{ _raw_arguments=[string]$toolCall.function.arguments } }
@@ -149,6 +170,7 @@ function ConvertFrom-GemmaOpenAIResponse {
         }
         openaiResponseId = [string]$OpenAIResponse.id
         openaiModel = [string]$OpenAIResponse.model
+        reasoning = ([string]$message.reasoning + [string]$message.reasoning_content)
     }
 }
 
@@ -267,7 +289,7 @@ function Build-GemmaOpenAIResponsesPayload {
         store = $false
         input = (ConvertTo-GemmaOpenAIResponsesInput -SystemInstruction $SystemInstruction -Contents $Contents)
     }
-    if (-not $script:CommandMode) {
+    if (-not $script:CommandMode -and $script:GoogleSearchGrounding) {
         $searchGuidance = 'For current or time-sensitive information, recent events, changing facts, prices or versions, and explicit requests to search online, use the native web_search tool. Cite the sources it returns. Do not claim that a web lookup occurred unless the tool was used. quick_web is only for its narrow utility actions, not general web search.'
         if ([string]::IsNullOrWhiteSpace($instructions)) {
             $instructions = $searchGuidance
@@ -292,7 +314,7 @@ function Build-GemmaOpenAIResponsesPayload {
     # Luna supports OpenAI-hosted web search directly through the Responses API.
     # This is independent of Gemini's Antigravity-backed web_search function.
     # Keep all tools disabled in command-generation mode.
-    if (-not $script:CommandMode) {
+    if (-not $script:CommandMode -and $script:GoogleSearchGrounding) {
         [void]$responsesTools.Add(@{
             type = 'web_search'
             search_context_size = 'medium'
@@ -353,8 +375,16 @@ function ConvertFrom-GemmaOpenAIResponsesResponse {
     $parts = New-Object System.Collections.Generic.List[object]
     $webCitations = New-Object System.Collections.Generic.List[object]
     $seenWebCitationUrls = @{}
+    $reasoningTexts = New-Object 'System.Collections.Generic.List[string]'
     foreach ($item in $outputItems) {
-        if ($item.type -eq 'message') {
+        if ($item.type -eq 'reasoning') {
+            foreach ($summaryPart in @($item.summary)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$summaryPart.text)) { [void]$reasoningTexts.Add([string]$summaryPart.text) }
+            }
+            foreach ($contentPart in @($item.content)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$contentPart.text)) { [void]$reasoningTexts.Add([string]$contentPart.text) }
+            }
+        } elseif ($item.type -eq 'message') {
             foreach ($content in @($item.content)) {
                 if ($content.type -eq 'output_text' -and -not [string]::IsNullOrWhiteSpace([string]$content.text)) {
                     [void]$parts.Add(@{ text=[string]$content.text })
@@ -405,6 +435,7 @@ function ConvertFrom-GemmaOpenAIResponsesResponse {
         openaiResponseId = [string]$OpenAIResponse.id
         openaiModel = [string]$OpenAIResponse.model
         openaiOutputItems = $outputItems
+        reasoning = [string]::Join([Environment]::NewLine, @($reasoningTexts.ToArray()))
         webCitations = @($webCitations.ToArray())
     }
 }

@@ -1,10 +1,15 @@
 function Get-GemCommands([string]$p) {
+    if ($null -eq $script:GemCommandNameCache) {
+        $script:GemCommandNameCache = @(
+            Get-Command -CommandType Cmdlet,Function,Alias,Filter,ExternalScript,Application `
+                -ErrorAction SilentlyContinue |
+            Sort-Object Name -Unique |
+            Select-Object -ExpandProperty Name
+        )
+    }
     @(
-        Get-Command -CommandType Cmdlet,Function,Alias,Filter,ExternalScript,Application `
-            -ErrorAction SilentlyContinue |
-        Sort-Object Name -Unique |
-        Where-Object { $_.Name.StartsWith($p,[StringComparison]::OrdinalIgnoreCase) } |
-        Select-Object -ExpandProperty Name
+        $script:GemCommandNameCache |
+            Where-Object { $_.StartsWith($p,[StringComparison]::OrdinalIgnoreCase) }
     )
 }
 
@@ -81,12 +86,26 @@ function Get-GemHistorySearchPrompt {
 }
 
 function Read-GemLineConsole {
+    param([System.Collections.IList]$Contents)
     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
 
     $b = ''; $c = 0; $promptText = '> '; $prompt = $promptText.Length
+    if ([string]$script:GemmaTypeAheadBuffer) {
+        $seedText = [string]$script:GemmaTypeAheadBuffer
+        $newlineIndex = $seedText.IndexOf("`n")
+        if ($newlineIndex -ge 0) {
+            $b = $seedText.Substring(0, $newlineIndex)
+            $script:GemmaTypeAheadBuffer = $seedText.Substring($newlineIndex + 1)
+        } else {
+            $b = $seedText
+            $script:GemmaTypeAheadBuffer = ''
+        }
+        $c = $b.Length
+    }
     $row = [Console]::CursorTop
     [Console]::Write($promptText)
+    if ($b) { [Console]::Write($b) }
 
     $renderedRows = 1
     if ($null -eq $script:GemKillRing) {
@@ -98,6 +117,8 @@ function Read-GemLineConsole {
     $lastYankStart = -1
     $lastYankLength = 0
     $killRingIndex = 0
+    $completionSuffix = ''
+    $completionLayout = $null
     $completionCandidates = @()
     $completionLabels = @()
     $completionOriginal = ''
@@ -108,8 +129,107 @@ function Read-GemLineConsole {
     $pendingKeys = New-Object 'System.Collections.Generic.Queue[object]'
     $completionOldForeground = [Console]::ForegroundColor
     $completionOldBackground = [Console]::BackgroundColor
+    $promptStatusState = @{ Visible = $false }
+    function Draw-GemPromptStatus {
+        $windowWidth = 80
+        try { $windowWidth = [Console]::WindowWidth } catch {}
+        if ($windowWidth -le 10) { $windowWidth = 80 }
+        $usableWidth = [Math]::Max(1,$windowWidth - 1)
+
+        $modelStatus = [string]$script:MODEL
+        if ([string]::IsNullOrWhiteSpace($modelStatus)) { $modelStatus = [string]$MODEL }
+        $leftStatus = ''
+        $rightStatus = $modelStatus
+
+        $turnStatus = $script:GemmaPromptStatus
+        if ($null -ne $turnStatus) {
+            $elapsedStatus = [string]$turnStatus.ElapsedSeconds
+            if (-not [string]::IsNullOrWhiteSpace($elapsedStatus)) {
+                $leftStatus = $elapsedStatus + 's'
+            }
+            $upArrow = [string][char]0x2191
+            $downArrow = [string][char]0x2193
+            $rightStatus = '{0}  {1} {2}  {3} {4}' -f $modelStatus,$upArrow,[string]$turnStatus.PromptTokens,$downArrow,[string]$turnStatus.CompletionTokens
+        }
+
+        $agentBadge = if (Get-Command Get-GemmaActiveAgentBadge -ErrorAction SilentlyContinue) { Get-GemmaActiveAgentBadge } else { 'build' }
+        $tabBadge = if ($script:ActiveSessionName) { [string]$script:ActiveSessionName } else { 'main' }
+        $rightStatus = '[{0}|{1}|{2}]  {3}' -f $tabBadge, $agentBadge, $script:ExecutionPermission, $rightStatus
+
+        $rightCapacity = [Math]::Max(0,$usableWidth - $prompt - 1)
+        if ($rightStatus.Length -gt $rightCapacity) {
+            if ($rightCapacity -gt 3) {
+                $rightStatus = '...' + $rightStatus.Substring($rightStatus.Length - ($rightCapacity - 3))
+            } else {
+                $rightStatus = $rightStatus.Substring($rightStatus.Length - $rightCapacity)
+            }
+        }
+
+        $rightStart = [Math]::Max($prompt + 1,$usableWidth - $rightStatus.Length)
+        $leftStart = $prompt + 2
+        $leftCapacity = [Math]::Max(0,$rightStart - $leftStart - 2)
+        if ($leftStatus.Length -gt $leftCapacity) {
+            $leftStatus = $leftStatus.Substring(0,$leftCapacity)
+        }
+
+        $oldForeground = [Console]::ForegroundColor
+        try {
+            [Console]::ForegroundColor = [ConsoleColor]::DarkGray
+            if ($leftStatus.Length -gt 0) {
+                [Console]::SetCursorPosition($leftStart,$row)
+                [Console]::Write($leftStatus)
+            }
+            if ($rightStatus.Length -gt 0) {
+                [Console]::SetCursorPosition($rightStart,$row)
+                [Console]::Write($rightStatus)
+            }
+        } finally {
+            [Console]::ForegroundColor = $oldForeground
+        }
+
+        [Console]::SetCursorPosition($prompt,$row)
+        $promptStatusState.Visible = $true
+    }
+    Draw-GemPromptStatus
+
     function Redraw($old,$new,$pos) {
         $w = [Math]::Max(12,[Console]::WindowWidth)
+        $usable = $w - 1
+
+        # Fast path for the common single-line case when it fits on one row.
+        # Only rewrite the suffix that changed; console output is far more
+        # expensive than moving the cursor or comparing the immutable strings.
+        $oldText = [string]$old
+        $newText = [string]$new
+        if ($newText.Length -gt 0 -and $promptStatusState.Visible) {
+            [Console]::SetCursorPosition($prompt,$row)
+            [Console]::Write((' ' * [Math]::Max(0,$usable - $prompt)))
+            $promptStatusState.Visible = $false
+        }
+        $firstCapacity = [Math]::Max(1,$usable - $prompt)
+        if ($oldText.IndexOf([char]10) -lt 0 -and
+            $newText.IndexOf([char]10) -lt 0 -and
+            $oldText.Length -le $firstCapacity -and
+            $newText.Length -le $firstCapacity) {
+            $common = 0
+            $commonLimit = [Math]::Min($oldText.Length,$newText.Length)
+            while ($common -lt $commonLimit -and
+                   $oldText[$common] -ceq $newText[$common]) {
+                ++$common
+            }
+            [Console]::SetCursorPosition($prompt + $common,$row)
+            if ($common -lt $newText.Length) {
+                [Console]::Write($newText.Substring($common))
+            }
+            $stale = $oldText.Length - $newText.Length
+            if ($stale -gt 0) { [Console]::Write((' ' * $stale)) }
+            if ($newText.Length -eq 0 -and -not $promptStatusState.Visible) {
+                Draw-GemPromptStatus
+            }
+            [Console]::SetCursorPosition($prompt + [Math]::Min($pos,$firstCapacity),$row)
+            $renderedRows = 1
+            return
+        }
         $usable = $w - 1
         $lines = @(([string]$new) -split [string][char]10,-1)
         $rowOffsets = New-Object 'System.Collections.Generic.List[int]'
@@ -124,11 +244,22 @@ function Read-GemLineConsole {
             $totalRows += $rowsForLine
         }
 
-        # Clear the previous and new physical rows, including wrapped long lines.
+        # Keep the newest input rows visible when a long prompt exceeds
+        # the console buffer. The logical buffer remains complete and editable.
         $clearRows = [Math]::Max($renderedRows,$totalRows)
+        $visibleRowOffset = [Math]::Max(0,$row + $clearRows - [Console]::BufferHeight)
+        if ($visibleRowOffset -gt 0) {
+            try {
+                [Console]::SetCursorPosition(0, [Console]::BufferHeight - 1)
+                [Console]::Write(([Environment]::NewLine * $visibleRowOffset))
+                $row = [Math]::Max(0, $row - $visibleRowOffset)
+                Set-Variable -Name row -Value $row -Scope 1 -ErrorAction SilentlyContinue
+                $visibleRowOffset = 0
+            } catch {}
+        }
         for ($i = 0; $i -lt $clearRows; $i++) {
-            $targetRow = $row + $i
-            if ($targetRow -ge [Console]::BufferHeight) { break }
+            $targetRow = $row + $i - $visibleRowOffset
+            if ($targetRow -lt 0 -or $targetRow -ge [Console]::BufferHeight) { continue }
             [Console]::SetCursorPosition(0,$targetRow)
             [Console]::Write((' ' * $usable))
         }
@@ -139,8 +270,8 @@ function Read-GemLineConsole {
             $startColumn = if ($i -eq 0) { $prompt } else { 0 }
             $firstCapacity = [Math]::Max(1,$usable - $startColumn)
             $offset = 0
-            $physicalRow = $row + $rowOffsets[$i]
-            if ($i -eq 0 -and $physicalRow -lt [Console]::BufferHeight) {
+            $physicalRow = $row + $rowOffsets[$i] - $visibleRowOffset
+            if ($i -eq 0 -and $physicalRow -ge 0 -and $physicalRow -lt [Console]::BufferHeight) {
                 [Console]::SetCursorPosition(0,$physicalRow)
                 [Console]::Write($promptText)
             }
@@ -148,7 +279,7 @@ function Read-GemLineConsole {
                 $column = if ($offset -eq 0) { $startColumn } else { 0 }
                 $capacity = if ($offset -eq 0) { $firstCapacity } else { $usable }
                 $count = [Math]::Min($capacity,$value.Length - $offset)
-                if ($physicalRow -lt [Console]::BufferHeight) {
+                if ($physicalRow -ge 0 -and $physicalRow -lt [Console]::BufferHeight) {
                     [Console]::SetCursorPosition($column,$physicalRow)
                     [Console]::Write($value.Substring($offset,$count))
                 }
@@ -175,12 +306,21 @@ function Read-GemLineConsole {
             $cursorRowOffset = 1 + [int][Math]::Floor($afterFirst / [double]$usable)
             $cursorColumn = $afterFirst % $usable
         }
-        $cursorRow = [Math]::Min($row + $rowOffsets[$lineIndex] + $cursorRowOffset,[Console]::BufferHeight - 1)
+        $cursorRow = $row + $rowOffsets[$lineIndex] + $cursorRowOffset - $visibleRowOffset
+        $cursorRow = [Math]::Max(0,[Math]::Min($cursorRow,[Console]::BufferHeight - 1))
         [Console]::SetCursorPosition([Math]::Min($cursorColumn,$usable - 1),$cursorRow)
+        if ($newText.Length -eq 0 -and -not $promptStatusState.Visible) {
+            Draw-GemPromptStatus
+            [Console]::SetCursorPosition($prompt,$row)
+        }
         $renderedRows = [Math]::Max(1,$totalRows)
     }
     function Draw-GemCompletionMenu {
         if ($completionCandidates.Count -le 1 -or $completionVisibleRows -le 0) { return }
+        if ($null -ne $completionLayout -and (Get-Command Draw-GemTuiCompletionMenu -ErrorAction SilentlyContinue)) {
+            Draw-GemTuiCompletionMenu -Items @($completionLabels) -SelectedIndex $completionIndex -Layout $completionLayout -Kind 'completion'
+            return
+        }
 
         $first = [Math]::Max(0,[Math]::Min(
             $completionIndex - [int][Math]::Floor($completionVisibleRows / 2),
@@ -195,7 +335,7 @@ function Read-GemLineConsole {
         [Console]::WriteLine()
 
         [Console]::ForegroundColor = [ConsoleColor]::DarkGray
-        $hint = 'Up/Down, j/k or Tab/Shift+Tab move; Enter accept; Esc cancel'
+        $hint = 'Up/Down or Tab/Shift+Tab move; Enter accept; Esc cancel'
         [Console]::Write($hint.PadRight($clearWidth).Substring(0,$clearWidth))
         [Console]::WriteLine()
 
@@ -236,6 +376,10 @@ function Read-GemLineConsole {
         ))
     }
     function Clear-GemCompletionMenu {
+        if ($null -ne $completionLayout -and (Get-Command Clear-GemTuiCompletionMenu -ErrorAction SilentlyContinue)) {
+            Clear-GemTuiCompletionMenu -Layout $completionLayout
+            return
+        }
         if ($completionTop -lt 0 -or $completionMenuHeight -le 0) { return }
         $clearWidth = [Math]::Max(1,[Console]::WindowWidth - 1)
         $oldForeground = [Console]::ForegroundColor
@@ -263,13 +407,13 @@ function Read-GemLineConsole {
         }
 
         if ($completionCandidates.Count -gt 1) {
-            if ($k.Key -eq [ConsoleKey]::J -or $k.Key -eq [ConsoleKey]::DownArrow) {
+            if ($k.Key -eq [ConsoleKey]::DownArrow) {
                 $completionIndex = ($completionIndex + 1) % $completionCandidates.Count
                 Draw-GemCompletionMenu
                 Redraw $b $b $c
                 continue
             }
-            if ($k.Key -eq [ConsoleKey]::K -or $k.Key -eq [ConsoleKey]::UpArrow) {
+            if ($k.Key -eq [ConsoleKey]::UpArrow) {
                 $completionIndex = ($completionIndex - 1 + $completionCandidates.Count) % $completionCandidates.Count
                 Draw-GemCompletionMenu
                 Redraw $b $b $c
@@ -284,6 +428,11 @@ function Read-GemLineConsole {
             }
             if ($k.Key -eq [ConsoleKey]::Escape) {
                 Clear-GemCompletionMenu
+                if ($completionSuffix) {
+                    $b = $b + $completionSuffix
+                    $c = $b.Length - $completionSuffix.Length
+                    $completionSuffix = ''
+                }
                 $completionCandidates = @()
                 $completionLabels = @()
                 $completionIndex = -1
@@ -299,8 +448,10 @@ function Read-GemLineConsole {
             # submits the input line. Other keys accept then edit normally.
             Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
             $old = $b
-            $b = [string]$completionCandidates[$completionIndex]
-            $c = $b.Length
+            $acceptedCompletion = [string]$completionCandidates[$completionIndex]
+            $b = $acceptedCompletion + $completionSuffix
+            $c = $acceptedCompletion.Length
+            $completionSuffix = ''
             Clear-GemCompletionMenu
             $completionCandidates = @()
             $completionLabels = @()
@@ -320,15 +471,23 @@ function Read-GemLineConsole {
             $lastYankLength = 0
         }
 
-        if ($null -eq $historySearchTerm -and $k.Key -eq [ConsoleKey]::C -and
+        if ($k.Key -eq [ConsoleKey]::C -and
             (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0)) {
+            # Ctrl+C is a local interrupt: stop active audio, clear the input,
+            # and keep the GEMMA host alive. It also works during history search.
+            if ($null -ne (Get-Command -Name Stop-GemmaTtsPlayback -CommandType Function -ErrorAction SilentlyContinue)) {
+                try { Stop-GemmaTtsPlayback } catch {}
+            }
+            $ctrlCOldBuffer = $b
             $b = ''
             $c = 0
             $script:MiraHistoryIndex = -1
             $historySearchTerm = $null
-            [Console]::SetCursorPosition($prompt, $row)
-            [Console]::Write((' ' * ([Math]::Max(10, [Console]::WindowWidth - $prompt - 1))))
-            [Console]::SetCursorPosition($prompt, $row)
+            $historySearchDraft = $null
+            $promptText = '> '
+            $prompt = $promptText.Length
+            $completionSuffix = ''
+            Redraw $ctrlCOldBuffer '' 0
             continue
         }
 
@@ -642,8 +801,30 @@ function Read-GemLineConsole {
             continue
         }
 
-        # Ctrl+V/Ctrl+Q insert the next key literally.
-        if ($ctrl -and ($k.Key -eq [ConsoleKey]::V -or $k.Key -eq [ConsoleKey]::Q)) {
+        # Ctrl+V reads the Windows text clipboard. Normalize newline forms
+        # and insert the entire paste as one undoable edit.
+        if ($ctrl -and $k.Key -eq [ConsoleKey]::V) {
+            try {
+                $pasteText = [string](Get-Clipboard -Raw -ErrorAction Stop)
+                if (-not [string]::IsNullOrEmpty($pasteText)) {
+                    $pasteText = $pasteText -replace "`r`n|`r|`n", "`n"
+                    $pasteText = $pasteText.Replace([string][char]0,'')
+                    Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
+                    $old = $b
+                    $b = $b.Insert($c,$pasteText)
+                    $c += $pasteText.Length
+                    $script:MiraHistoryIndex = -1
+                    $historySearchTerm = $null
+                    Redraw $old $b $c
+                }
+            } catch {
+                [Console]::Beep(700,60)
+            }
+            continue
+        }
+
+        # Ctrl+Q inserts the next key literally.
+        if ($ctrl -and $k.Key -eq [ConsoleKey]::Q) {
             $quoted = [Console]::ReadKey($true)
             $insertText = [string]$quoted.KeyChar
             if ($quoted.Key -eq [ConsoleKey]::Enter -or $quoted.KeyChar -eq [char]13 -or $quoted.KeyChar -eq [char]10) {
@@ -824,25 +1005,68 @@ function Read-GemLineConsole {
             continue
         }
 
+        if ($alt -and $k.Key -eq [ConsoleKey]::S) {
+            Initialize-GemmaTts
+            Invoke-GemmaSpeakLatest -Contents $Contents
+            Redraw '' $b $c
+            continue
+        }
+
         if ($k.Key -eq [ConsoleKey]::Tab) {
-            # Empty prompt + cursor at zero: speak the latest reply on demand.
-            # With any input present, Tab remains the normal completion key.
-            if ($b.Length -eq 0 -and $c -eq 0) {
-                [Console]::WriteLine()
-                Invoke-GemmaSpeakLatest -Contents $Contents
-                $row = [Console]::CursorTop
-                [Console]::Write($promptText)
-                $renderedRows = 1
-                Redraw '' $b $c
+            $controlTab = (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0)
+            if ($controlTab) {
+                $atLogicalLineStart = ($c -eq 0 -or ($c -gt 0 -and $b[$c - 1] -eq [char]10))
+                if ($atLogicalLineStart) {
+                    [Console]::WriteLine()
+                    Initialize-GemmaTts
+                    Invoke-GemmaTtsModelPicker
+                    $row = [Console]::CursorTop
+                    [Console]::Write($promptText)
+                    $renderedRows = 1
+                    Redraw '' $b $c
+                } else {
+                    [Console]::Beep(700,60)
+                }
                 continue
             }
-            if ($c -ne $b.Length) { continue }
+            $shiftTab = (($k.Modifiers -band [ConsoleModifiers]::Shift) -ne 0)
+            if ($c -eq 0 -and $b.Length -eq 0 -and -not $shiftTab) {
+                Initialize-GemmaTts
+                Invoke-GemmaSpeakLatest -Contents $Contents
+                continue
+            }
+            if ($shiftTab) {
+                if (Get-Command Get-GemmaPrimaryAgentNames -ErrorAction SilentlyContinue) {
+                    $agentNames = @(Get-GemmaPrimaryAgentNames)
+                    if ($agentNames.Count -gt 0) {
+                        $currentAgentIndex = [Array]::IndexOf($agentNames, [string]$script:ActiveAgentName)
+                        $nextAgentIndex = ($currentAgentIndex + 1) % $agentNames.Count
+                        [void](Set-GemmaActiveAgent -Name $agentNames[$nextAgentIndex] -Quiet)
+                    }
+                }
+                Redraw $b $b $c
+                continue
+            }
+            if ($c -ne $b.Length) {
+                $completionSuffix = $b.Substring($c)
+                $b = $b.Substring(0, $c)
+            }
             $candidateBuffers = @()
             $candidateLabels = @()
 
+            if ($b -match '^/[^\s]*$' -and $script:CommandPrefixMode -in @('slash', 'both')) {
+                $b = '.' + $b.Substring(1)
+                $c = $b.Length
+            }
             if ($b -match '^\.[^\s]*$') {
                 $found = @($script:GemCommands | Where-Object { $_.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) })
-                foreach ($item in $found) { $candidateBuffers += [string]$item; $candidateLabels += [string]$item }
+                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession')
+                foreach ($item in $found) {
+                    $completion = [string]$item
+                    if ($argumentCommands -contains $completion) { $completion += ' ' }
+                    $candidateBuffers += $completion
+                    $candidateLabels += [string]$item
+                }
             }
             elseif ($b -match '^!(.*)$') {
                 $commandText = $matches[1]
@@ -853,8 +1077,8 @@ function Read-GemLineConsole {
                         if ([string]::IsNullOrEmpty($clean) -or [string]::IsNullOrEmpty($dir)) { $path = $item.Name }
                         elseif ($dir.EndsWith('\') -or $dir.EndsWith('/')) { $path = $dir + $item.Name }
                         else { $path = $dir + '\' + $item.Name }
-                        if ($commandText.StartsWith('"') -or $commandText.StartsWith("'")) { $path = $commandText[0] + $path + $commandText[0] }
                         if ($item.PSIsContainer) { $path += '\' }
+                        if ($commandText.StartsWith('"') -or $commandText.StartsWith("'")) { $path = $commandText[0] + $path + $commandText[0] }
                         $candidateBuffers += ('!' + $path)
                         $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
                     }
@@ -871,8 +1095,8 @@ function Read-GemLineConsole {
                         if ([string]::IsNullOrEmpty($clean) -or [string]::IsNullOrEmpty($dir)) { $path = $item.Name }
                         elseif ($dir.EndsWith('\') -or $dir.EndsWith('/')) { $path = $dir + $item.Name }
                         else { $path = $dir + '\' + $item.Name }
-                        if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                         if ($item.PSIsContainer) { $path += '\' }
+                        if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                         $candidateBuffers += ('!' + $commandText.Substring(0,$prefixLength) + $path)
                         $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
                     }
@@ -887,8 +1111,8 @@ function Read-GemLineConsole {
                     if ([string]::IsNullOrEmpty($clean) -or [string]::IsNullOrEmpty($dir)) { $path = $item.Name }
                     elseif ($dir.EndsWith('\') -or $dir.EndsWith('/')) { $path = $dir + $item.Name }
                     else { $path = $dir + '\' + $item.Name }
-                    if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                     if ($item.PSIsContainer) { $path += '\' }
+                    if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                     $candidateBuffers += ($head + $path)
                     $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
                 }
@@ -904,17 +1128,74 @@ function Read-GemLineConsole {
                     if ([string]::IsNullOrEmpty($clean) -or [string]::IsNullOrEmpty($dir)) { $path = $item.Name }
                     elseif ($dir.EndsWith('\') -or $dir.EndsWith('/')) { $path = $dir + $item.Name }
                     else { $path = $dir + '\' + $item.Name }
-                    if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                     if ($item.PSIsContainer) { $path += '\' }
+                    if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                     $candidateBuffers += ('.diff ' + $diffText.Substring(0,$prefixLength) + $path)
                     $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
                 }
             }
+            elseif ($b -match '^\.(agent|chat|cmdstyle|toolhistory|thinking|proxy|settings)\s+(\S*)$') {
+                $optionCommandName = $matches[1]
+                $optionPrefix = $matches[2]
+                $optionItems = switch ($optionCommandName) {
+                    'agent' { @((Get-GemmaAgentRegistry).Keys) }
+                    'chat' { @('agent', 'chat', 'plan') }
+                    'cmdstyle' { @('dot', 'slash', 'both') }
+                    'toolhistory' { @('exclude', 'prune', 'keep') }
+                    'thinking' { @('collapsed', 'live', 'off') }
+                    'proxy' { @('start', 'stop', 'status') }
+                    'settings' { @('cmdstyle', 'chat', 'toolhistory', 'thinking', 'streaming', 'verbose', 'grounding', 'effort', 'permission') }
+                }
+                foreach ($item in @($optionItems | Where-Object { $_.StartsWith($optionPrefix,[StringComparison]::OrdinalIgnoreCase) })) {
+                    $candidateBuffers += ('.' + $optionCommandName + ' ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.expand\s+(\S*)$') {
+                $expandOptions = @('all')
+                if ($null -ne $script:GemmaFoldBlocks) { $expandOptions += @($script:GemmaFoldBlocks | ForEach-Object { [string]$_.Id }) }
+                foreach ($item in @($expandOptions | Where-Object { $_.StartsWith($matches[1],[StringComparison]::OrdinalIgnoreCase) })) {
+                    $candidateBuffers += ('.expand ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.tab\s+(\S*)$') {
+                foreach ($item in @('list', 'new', 'switch', 'fork', 'rename', 'close' | Where-Object { $_.StartsWith($matches[1],[StringComparison]::OrdinalIgnoreCase) })) {
+                    $candidateBuffers += ('.tab ' + $item); $candidateLabels += $item
+                }
+            }
             elseif ($b -match '^\.model\s+(\S*)$') {
                 $modelPrefix = $matches[1]
-                $modelOptions = @('openai:gpt-6-luna','gpt-6-luna','antigravity:','google-ai-studio:')
-                foreach ($item in @($modelOptions | Where-Object { $_.StartsWith($modelPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.model ' + $_) -ne $b })) {
+                foreach ($item in @(Get-GemmaModelCompletionCandidates -Prefix $modelPrefix)) {
                     $candidateBuffers += ('.model ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.sysprompt\s+(\S*)$') {
+                $promptPrefix = $matches[1]
+                foreach ($item in @(Get-GemmaSystemPromptNames | Where-Object { $_.StartsWith($promptPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.sysprompt ' + $_) -ne $b })) {
+                    $candidateBuffers += ('.sysprompt ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.skill\s+(\S*)$') {
+                $skillPrefix = $matches[1]
+                $skillResult = Get-GemmaSkill -Name 'list'
+                foreach ($item in @($skillResult.skills | Where-Object { $_.StartsWith($skillPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.skill ' + $_) -ne $b })) {
+                    $candidateBuffers += ('.skill ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.verbose\s+(\S*)$') {
+                $verbosePrefix = $matches[1]
+                $verboseOptions = @('on','off')
+                foreach ($item in @($verboseOptions | Where-Object { $_.StartsWith($verbosePrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.verbose ' + $_) -ne $b })) {
+                    $candidateBuffers += ('.verbose ' + $item); $candidateLabels += $item
+                }
+            }
+            elseif ($b -match '^\.kill\s+(\S*)$') {
+                $killPrefix = $matches[1]
+                $killOptions = @('last','all')
+                if ($null -ne $script:MiraTrackedProcessOrder) {
+                    $killOptions += @($script:MiraTrackedProcessOrder.ToArray() | ForEach-Object { [string]$_ })
+                }
+                foreach ($item in @($killOptions | Select-Object -Unique | Where-Object { $_.StartsWith($killPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.kill ' + $_) -ne $b })) {
+                    $candidateBuffers += ('.kill ' + $item); $candidateLabels += $item
                 }
             }
             elseif ($b -match '^\.oneshot\s+(\S*)$') {
@@ -939,7 +1220,11 @@ function Read-GemLineConsole {
 
             if ($candidateBuffers.Count -eq 1) {
                 Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
-                $old = $b; $b = [string]$candidateBuffers[0]; $c = $b.Length
+                $old = $b
+                $singleCandidate = [string]$candidateBuffers[0]
+                $b = $singleCandidate + $completionSuffix
+                $c = $singleCandidate.Length
+                $completionSuffix = ''
                 Redraw $old $b $c
             } elseif ($candidateBuffers.Count -gt 1) {
                 $completionOriginal = $b
@@ -958,8 +1243,18 @@ function Read-GemLineConsole {
                 $spaceBelow = $viewportBottom - $completionTop
                 if ($spaceBelow -lt ($completionMenuHeight + 1)) {
                     $paddingRows = ($completionMenuHeight + 1) - $spaceBelow
-                    [Console]::Write(([Environment]::NewLine * $paddingRows))
-                    $completionTop = [Console]::CursorTop
+                    $completionTop = [Math]::Max([Console]::WindowTop, $completionTop - $paddingRows)
+                }
+                $completionLayout = $null
+                if (Get-Command Get-GemTuiCompletionLayout -ErrorAction SilentlyContinue) {
+                    try {
+                        $completionLayout = Get-GemTuiCompletionLayout -Items @($completionLabels) -PromptRow $row
+                        if ($null -ne $completionLayout) {
+                            $completionTop = [int]$completionLayout.Top
+                            $completionVisibleRows = [int]$completionLayout.Rows
+                            $completionMenuHeight = [int]$completionLayout.Height
+                        }
+                    } catch { $completionLayout = $null }
                 }
                 $completionOldForeground = [Console]::ForegroundColor
                 $completionOldBackground = [Console]::BackgroundColor
@@ -968,6 +1263,11 @@ function Read-GemLineConsole {
                 # lives below it and is explicitly cleared when it closes.
                 Redraw $b $b $c
             } else {
+                if ($completionSuffix) {
+                    $b = $b + $completionSuffix
+                    $c = $b.Length - $completionSuffix.Length
+                    $completionSuffix = ''
+                }
                 [Console]::Beep(700,60)
             }
             continue
@@ -1029,6 +1329,7 @@ if (-not [Char]::IsControl($k.KeyChar)) {
 }
 
 function Read-GemLineFallback {
+    param([System.Collections.IList]$Contents)
     $useConsoleReader = $false
     try {
         $useConsoleReader = ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsInputRedirected)
@@ -1039,7 +1340,7 @@ function Read-GemLineFallback {
         return Read-Host '> '
     }
     try {
-        return Read-GemLineConsole
+        return Read-GemLineConsole -Contents $Contents
     } catch {
         try { [Console]::TreatControlCAsInput = $false } catch {}
         Write-Host "[Console input fallback] $($_.Exception.Message)" -ForegroundColor Yellow
