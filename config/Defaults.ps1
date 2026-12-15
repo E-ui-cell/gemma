@@ -133,6 +133,21 @@ $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
+function Get-GemmaEnvironmentValue {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $processValue = [Environment]::GetEnvironmentVariable($Name, 'Process')
+    if (-not [string]::IsNullOrWhiteSpace($processValue)) { return $processValue }
+    try {
+        $userValue = [Environment]::GetEnvironmentVariable($Name, 'User')
+        if (-not [string]::IsNullOrWhiteSpace($userValue)) { return $userValue }
+    } catch {}
+    try {
+        $machineValue = [Environment]::GetEnvironmentVariable($Name, 'Machine')
+        if (-not [string]::IsNullOrWhiteSpace($machineValue)) { return $machineValue }
+    } catch {}
+    return ''
+}
+
 function ConvertTo-GemmaDistinctKeyArray {
     param([object[]]$Candidates)
     $list = New-Object 'System.Collections.Generic.List[string]'
@@ -159,7 +174,7 @@ $script:MiraGroqApiKeyIndex = 0
 
 # NVIDIA keys from the environment (first match wins for rotation order):
 # NVIDIA_API_KEY / NVIDIA_API_KEY2 / NVIDIA_APIKEY / NVIDIA_APIJ / NVAPI_KEY / NGC_API_KEY.
-$script:NvidiaApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:NVIDIA_API_KEY, $env:NVIDIA_API_KEY2, $env:NVIDIA_APIKEY, $env:NVIDIA_APIJ, $env:NVAPI_KEY, $env:NGC_API_KEY)
+$script:NvidiaApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @((Get-GemmaEnvironmentValue 'NVIDIA_API_KEY'), (Get-GemmaEnvironmentValue 'NVIDIA_API_KEY2'), (Get-GemmaEnvironmentValue 'NVIDIA_APIKEY'), (Get-GemmaEnvironmentValue 'NVIDIA_APIJ'), (Get-GemmaEnvironmentValue 'NVAPI_KEY'), (Get-GemmaEnvironmentValue 'NGC_API_KEY'))
 $script:MiraNvidiaApiKeyIndex = 0
 
 $script:GroqKeyRotationErrorCodes = @(

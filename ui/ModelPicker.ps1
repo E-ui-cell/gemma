@@ -649,7 +649,7 @@ function Set-GemmaActiveModel {
         return $false
     }
     if ($Provider -eq 'nvidia' -and (@(Get-NvidiaApiKeys).Count -eq 0)) {
-        Write-Host '[NVIDIA API key is not configured. Add NVIDIA_API_KEY or NVIDIA_APIJ.]' -ForegroundColor Yellow
+        Write-Host '[NVIDIA API key is not configured. Set NVIDIA_API_KEY or NVIDIA_API_KEY2 in your environment (e.g. setx NVIDIA_API_KEY "nvapi-..."), then retry — no restart required.]' -ForegroundColor Yellow
         return $false
     }
     if ($Provider -eq 'opencode' -and (-not (Get-Command Get-GemmaOpenCodeServerUrl -ErrorAction SilentlyContinue) -or -not (Get-GemmaOpenCodeServerUrl))) {

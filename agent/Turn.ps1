@@ -204,7 +204,7 @@
             $requestProviderName = 'groq'
         } elseif ($usingNvidia) {
             $requestApiKeys = @(Get-NvidiaApiKeys)
-            if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA API key is not configured. Set NVIDIA_API_KEY or NVIDIA_APIJ.' }
+            if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA API key is not configured. Set NVIDIA_API_KEY or NVIDIA_API_KEY2 in your environment, then retry.' }
             if ($null -ne $script:MiraNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:MiraNvidiaApiKeyIndex % $requestApiKeys.Count) }
             $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
             $url = ([string]$MIRA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions'

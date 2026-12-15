@@ -6,7 +6,23 @@
 # (see Build-GemmaNvidiaChatPayload -RetryWithoutThinking).
 
 function Get-NvidiaApiKeys {
-    return @($script:NvidiaApiKeys)
+    # Merge the startup pool with the current environment (Process, then
+    # User/Machine registry) so keys set after GEMMA started are still found.
+    $envCandidates = @()
+    foreach ($envName in @('NVIDIA_API_KEY', 'NVIDIA_API_KEY2', 'NVIDIA_APIKEY', 'NVIDIA_APIJ', 'NVAPI_KEY', 'NGC_API_KEY')) {
+        $envValue = ''
+        if (Get-Command Get-GemmaEnvironmentValue -ErrorAction SilentlyContinue) {
+            $envValue = [string](Get-GemmaEnvironmentValue -Name $envName)
+        } else {
+            $envValue = [string][Environment]::GetEnvironmentVariable($envName, 'Process')
+        }
+        if ($envValue) { $envCandidates += $envValue }
+    }
+    if ($envCandidates.Count -eq 0) { return @($script:NvidiaApiKeys) }
+    if (Get-Command ConvertTo-GemmaDistinctKeyArray -ErrorAction SilentlyContinue) {
+        return @(ConvertTo-GemmaDistinctKeyArray -Candidates (@($script:NvidiaApiKeys) + @($envCandidates)))
+    }
+    return @($script:NvidiaApiKeys) + @($envCandidates)
 }
 
 function Test-GemmaNvidiaReasoningModel {
