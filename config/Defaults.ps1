@@ -158,8 +158,8 @@ $script:GroqApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:GROQ_AP
 $script:MiraGroqApiKeyIndex = 0
 
 # NVIDIA keys from the environment (first match wins for rotation order):
-# NVIDIA_API_KEY / NVIDIA_APIKEY / NVIDIA_APIJ / NVAPI_KEY / NGC_API_KEY.
-$script:NvidiaApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:NVIDIA_API_KEY, $env:NVIDIA_APIKEY, $env:NVIDIA_APIJ, $env:NVAPI_KEY, $env:NGC_API_KEY)
+# NVIDIA_API_KEY / NVIDIA_API_KEY2 / NVIDIA_APIKEY / NVIDIA_APIJ / NVAPI_KEY / NGC_API_KEY.
+$script:NvidiaApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:NVIDIA_API_KEY, $env:NVIDIA_API_KEY2, $env:NVIDIA_APIKEY, $env:NVIDIA_APIJ, $env:NVAPI_KEY, $env:NGC_API_KEY)
 $script:MiraNvidiaApiKeyIndex = 0
 
 $script:GroqKeyRotationErrorCodes = @(
