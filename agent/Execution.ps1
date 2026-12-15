@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # LOCAL COMMAND PERMISSION + EXECUTION
 # ==============================================================================
 # ASK mode is policy-based rather than prompt-per-command:
@@ -548,6 +548,27 @@ function Stop-GemmaBackgroundPowerShell {
     $result.status = 'stopped'
     return $result
 }
+
+function Stop-AllGemmaBackgroundJobs {
+    # Tear down every background runspace so the process can exit cleanly.
+    # Called on Ctrl+C / shutdown; without this an open runspace can make the
+    # host hang or throw "standard termination" style errors on exit.
+    if ($null -eq $script:GemmaBackgroundJobs) { return }
+    foreach ($jobId in @($script:GemmaBackgroundJobs.Keys)) {
+        $job = $script:GemmaBackgroundJobs[$jobId]
+        if ($null -eq $job) { continue }
+        $job.Stopped = $true
+        $job.Finished = $true
+        try { $job.PowerShell.Stop() } catch {}
+        try { $null = $job.PowerShell.EndInvoke($job.Async) } catch {}
+        try { $job.PowerShell.Dispose() } catch {}
+        try { $job.Runspace.Close() } catch {}
+        try { $job.Runspace.Dispose() } catch {}
+        if ($job.Stopwatch -and $job.Stopwatch.IsRunning) { try { $job.Stopwatch.Stop() } catch {} }
+    }
+    $script:GemmaBackgroundJobs.Clear()
+}
+
 
 function Invoke-GemmaForegroundPowerShell {
     param([string]$Command)

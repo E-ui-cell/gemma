@@ -1,6 +1,11 @@
 ﻿function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
+# A single top-level guard so Ctrl+C (which .NET surfaces as a pipeline-stop or
+# thread-abort while a request/runspace is active) exits cleanly instead of
+# crashing with "standard termination". Background runspaces are always torn
+# down in the finally block.
+try {
 while ($true) {
     if ($script:OneShotCompleted) { break }
     # Single owner of the interactive input buffer.
@@ -495,5 +500,34 @@ while ($true) {
         if ($script:NoSession) { $Contents.Clear() }
     }
 
+}
+}
+catch [System.Management.Automation.PipelineStoppedException] {
+    # Ctrl+C stopped the pipeline: leave the loop quietly.
+    Write-Host "`n[Stopped.]" -ForegroundColor Yellow
+}
+catch [System.Threading.ThreadAbortException] {
+    # Ctrl+C aborted a blocking request/runspace operation.
+    [System.Threading.Thread]::ResetAbort()
+    Write-Host "`n[Stopped.]" -ForegroundColor Yellow
+}
+catch {
+    # Any other termination (console Ctrl+C host shutdown, disposed runspace,
+    # etc.) is reported once and the process exits instead of crashing.
+    $msg = $_.Exception.Message
+    if (-not [string]::IsNullOrWhiteSpace($msg)) {
+        Write-Host "`n[Session ended]: $msg" -ForegroundColor Yellow
+    } else {
+        Write-Host "`n[Session ended.]" -ForegroundColor Yellow
+    }
+}
+finally {
+    # Always tear down background runspaces so the host can exit cleanly.
+    try {
+        if (Get-Command Stop-AllGemmaBackgroundJobs -ErrorAction SilentlyContinue) {
+            Stop-AllGemmaBackgroundJobs
+        }
+    } catch {}
+    try { [Console]::TreatControlCAsInput = $false } catch {}
 }
 }
