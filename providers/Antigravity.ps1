@@ -1,4 +1,4 @@
-if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
+﻿if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
 
 function Get-AntigravityClientCredentials {
     # Public installed-app credentials from the Antigravity-compatible client reference.
@@ -705,13 +705,49 @@ function Invoke-GemmaTavilyWebSearch {
         max_results = 8
     } | ConvertTo-Json -Depth 4
 
-    $oldProgress = $ProgressPreference
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        $response = Invoke-RestMethod -Uri $Endpoint -Method Post -Headers $headers `
-            -ContentType 'application/json' -Body $body -TimeoutSec 25 -ErrorAction Stop
-    } finally {
-        $ProgressPreference = $oldProgress
+    # Windows PowerShell 5.1's Schannel fails the TLS handshake with Tavily's
+    # CloudFront endpoint ("Could not create SSL/TLS secure channel") even though
+    # curl.exe connects fine. Use curl.exe as the transport: write the JSON body
+    # and headers to temp files to avoid shell quoting, POST, and read the reply.
+    $response = $null
+    $curlPath = $null
+    foreach ($candidate in @('curl.exe', (Join-Path $env:SystemRoot 'System32\curl.exe'))) {
+        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($cmd) { $curlPath = $cmd.Source; break }
+    }
+    if ($curlPath) {
+        $bodyFile = Join-Path ([System.IO.Path]::GetTempPath()) ('gemma-tavily-' + [Guid]::NewGuid().ToString('N') + '.json')
+        $headerFiles = @()
+        try {
+            [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+            $curlArgs = @('-sS', '--max-time', '25', '-X', 'POST', $Endpoint,
+                '-H', 'Content-Type: application/json')
+            foreach ($key in $headers.Keys) {
+                if ([string]$key -ieq 'Content-Type') { continue }
+                $curlArgs += @('-H', ([string]$key + ': ' + [string]$headers[$key]))
+                $null = $headerFiles
+            }
+            $curlArgs += @('--data', ('@' + $bodyFile))
+            $responseText = & $curlPath @curlArgs 2>&1
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$responseText)) {
+                $response = [string]$responseText | ConvertFrom-Json
+            } else {
+                throw ('curl exit ' + $LASTEXITCODE + ': ' + ([string]$responseText))
+            }
+        } finally {
+            if (Test-Path -LiteralPath $bodyFile) { Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if ($null -eq $response) {
+        # Fallback: try Invoke-RestMethod (works on machines where Schannel is fine).
+        $oldProgress = $ProgressPreference
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            $response = Invoke-RestMethod -Uri $Endpoint -Method Post -Headers $headers `
+                -ContentType 'application/json' -Body $body -TimeoutSec 25 -ErrorAction Stop
+        } finally {
+            $ProgressPreference = $oldProgress
+        }
     }
 
     $results = New-Object 'System.Collections.Generic.List[object]'
