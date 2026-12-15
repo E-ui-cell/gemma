@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # ==============================================================================
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # Keep Windows PowerShell 5.1's existing console behavior. PowerShell 7 can
@@ -22,16 +22,20 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # USER CONFIGURATION — all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
-$MIRA_DEFAULT_PROVIDER = 'opencode'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
-$MIRA_DEFAULT_MODEL = 'big-pickle'
-$MIRA_DEFAULT_EFFORT = 'high'                # Shared fallback for every provider: low, medium, high
+$MIRA_DEFAULT_PROVIDER = 'nvidia'          # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
+$MIRA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+$MIRA_DEFAULT_EFFORT = 'default'             # Shared effort: 'default' = use the API/model default;
+                                              # 'max' = highest level the model exposes; other providers
+                                              # also accept low/medium/high where supported.
 # Provider overrides ($null inherits the shared/default effort).
 $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high, xhigh, max
 $MIRA_OPENAI_LUNA_EFFORT = $null            # Optional model-specific override; $null inherits .effort
 $MIRA_GEMINI_EFFORT = $null                  # low, medium, high
 $MIRA_ANTIGRAVITY_EFFORT = $null             # low, medium, high
-$MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA NIM reasoning_effort)
-$MIRA_OPENCODE_EFFORT = $null                # accepted for consistency; OpenCode free models expose no effort control
+$MIRA_NVIDIA_EFFORT = 'default'               # 'default' = API default; 'max' = highest reasoning level the
+                                              # model exposes (discovered from the endpoint). NVIDIA models that
+                                              # support thinking also accept 'off' via .effort off.
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
@@ -67,19 +71,26 @@ $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to
 
 # NVIDIA NIM settings (OpenAI-compatible Chat Completions at integrate.api.nvidia.com).
 # Only free chat-capable models from the integrate catalog are exposed.
-$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
 $MIRA_NVIDIA_MAX_TOKENS = $null
+# Context-window handling. By default GEMMA is AUTOMATIC (like a normal coding
+# agent): it sends the request and, only if the provider rejects it with a
+# context-length error, drops the oldest turns and retries. No configuration
+# needed - it always matches the model's real limit.
+#
+# Optionally, list a token limit per model (or per provider) to ALSO trim
+# proactively before the first failed request (saves a wasted round-trip):
+#   $MIRA_CONTEXT_TOKENS = @{ 'qwen/qwen4-35b-a3b' = 32000; nvidia = 100000 }
+# Model keys win over provider keys. Empty (default) = react-only.
+$MIRA_CONTEXT_TOKENS = @{
+}
 $MIRA_NVIDIA_TEMPERATURE = $null
-# OpenCode free models, served by an OpenCode server. GEMMA reads the
-# temporary password from OpenCode's service.json automatically.
-$MIRA_OPENCODE_DEFAULT_MODEL = 'subq-savant-1.4-free'
-# Remote OpenCode server (for example over Tailscale). Set the URL to use a
-# server on another machine; environment variables OPENCODE_SERVER_URL and
-# OPENCODE_SERVER_PASSWORD take precedence. The password can come from
-# $MIRA_OPENCODE_PASSWORD_URL, which a runner can publish per run.
-$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
+# OpenCode provider removed (the remote OpenCode server is no longer used).
+# The variable below is kept only so any stale reference resolves to $null
+# instead of erroring; it is never used at runtime.
+$MIRA_OPENCODE_DEFAULT_MODEL = $null
+$MIRA_OPENCODE_SERVER_URL = $null
 $MIRA_OPENCODE_SERVER_PASSWORD = $null
-$MIRA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
+$MIRA_OPENCODE_PASSWORD_URL = $null
 # GPT-6 Luna uses OpenAI-hosted web_search directly in the Responses API.
 # Antigravity chat sends native googleSearch to the selected model. Gemini API models
 # may call web_search, delegated to the dedicated Antigravity OAuth research model.
@@ -96,10 +107,10 @@ For quick weather, public IP, and command help, use quick_web when appropriate: 
 $MIRA_DEFAULT_SAFETY_THRESHOLD = 'BLOCK_NONE'
 
 # Limits and console behavior
-$MIRA_MAX_TOOL_ROUNDS = 32
-$MIRA_COMMAND_TIMEOUT_SECONDS = 600             # 0 disables the foreground command timeout
-$MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 20000
-$MIRA_MAX_COMMAND_OUTPUT_CHARS = 20000
+$MIRA_MAX_TOOL_ROUNDS = 3200
+$MIRA_COMMAND_TIMEOUT_SECONDS = 300             # 0 disables the foreground command timeout
+$MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 99990000
+$MIRA_MAX_COMMAND_OUTPUT_CHARS = 990000
 $MIRA_MAX_SEARCH_OUTPUT_CHARS = 24000
 $MIRA_MAX_HISTORY = 500
 $MIRA_POWERSHELL_OUTPUT_WIDTH = 240
@@ -107,29 +118,42 @@ $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
-# API KEY ROTATION — explicit candidates only. No environment-variable discovery.
-# Each entry is one account/key candidate; order is the rotation order.
-$script:GeminiApiKeys = @(
-    $env:GEMINI_API_KEY  # API 1 — primary account
-    $env:GEMINI_APIJ     # API 2
-) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-    ForEach-Object { ([string]$_).Trim() }
+# API KEY ROTATION — wildcard auto-discovery.
+# Any environment variable whose NAME matches one of the given wildcard patterns
+# is treated as an API key candidate for that provider. This means you can add as
+# many accounts as you like just by setting a new env var (e.g. GEMINI_API7,
+# NVIDIA_API_KEY3) — no config edit needed. Variables are matched case-insensitively,
+# duplicates are removed, and the first match (alphabetically) is used first.
+function Get-GemmaApiKeysFromEnv {
+    param([string[]]$Patterns)
+    $result = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $all = [Environment]::GetEnvironmentVariables()
+    foreach ($name in ($all.Keys | Sort-Object)) {
+        foreach ($pattern in $Patterns) {
+            if ($name -like $pattern) {
+                $value = ([string]$all[$name]).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($value) -and $seen.Add($value)) {
+                    [void]$result.Add($value)
+                }
+                break
+            }
+        }
+    }
+    return @($result.ToArray())
+}
+
+# Gemini: any GEMINI_API* or GOOGLE_API* variable.
+$script:GeminiApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('GEMINI_API*','GOOGLE_API*')
 $script:MiraGeminiApiKeyIndex = 0
 
-$script:OpenAIApiKeys = @(
-    $env:OPENAI_APIJ
-    $env:OPENAI_API_OLD
-    $env:OPENAI_API_KEY
-) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-    ForEach-Object { ([string]$_).Trim() }
+# OpenAI: any OPENAI_* variable that looks like a key (sk-... or api key name).
+$script:OpenAIApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('OPENAI_API*','OPENAI_*KEY*')
 $script:MiraOpenAIApiKeyIndex = 0
 
-$script:NvidiaApiKeys = @(
-    $env:NVIDIA_API_KEY
-    $env:NIM_API_KEY
-    $env:NGC_API_KEY
-) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-    ForEach-Object { ([string]$_).Trim() }
+# NVIDIA: any NVIDIA_API*, NIM_API*, or NGC_API* variable. Add accounts by simply
+# setting a new env var (e.g. NVIDIA_API_KEY3) — discovery picks it up automatically.
+$script:NvidiaApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('NVIDIA_API*','NIM_API*','NGC_API*')
 $script:MiraNvidiaApiKeyIndex = 0
 
 # Move to the next configured OpenAI key for these key/account-specific failures.

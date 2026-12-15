@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # Nvidia NIM provider: OpenAI-compatible Chat Completions at integrate.api.nvidia.com.
 # Only free/chat-capable models from the NVIDIA integrate catalog are exposed.
 
@@ -53,6 +53,169 @@ function Get-GemmaNvidiaModels {
     return @($models.ToArray() | Sort-Object -Property name -Unique)
 }
 
+# Model metadata is read from models.dev, the same free public catalog that
+# OpenCode and other coding agents use. It publishes, per model: the context and
+# output token limits, and the reasoning controls (a thinking toggle, a set of
+# effort levels, or a token budget). Reading it means GEMMA never has to guess or
+# probe the provider API. The catalog is fetched once per session and cached.
+$script:GemmaModelsDevCache = $null
+$script:GemmaModelsDevFetched = $false
+
+function Get-GemmaModelsDevNvidiaCachePath {
+    return (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEMMA\models-dev-nvidia.json')
+}
+
+function Get-GemmaModelsDevNvidia {
+    # Returns the NVIDIA slice of the models.dev catalog (just the nvidia provider
+    # object), or $null when unavailable. The full catalog is ~7 MB and slow to
+    # fetch (~8s) and slow to deserialize, so we keep only the small NVIDIA piece
+    # on disk. The first run downloads the catalog, extracts the NVIDIA slice, and
+    # saves it; every later run loads the tiny file instantly. The disk copy is
+    # refreshed at most once per day in a detached background process, so the slow
+    # fetch never blocks a normal request.
+    if ($script:GemmaModelsDevFetched) { return $script:GemmaModelsDevCache }
+    $script:GemmaModelsDevFetched = $true
+
+    $cachePath = Get-GemmaModelsDevNvidiaCachePath
+    $cacheDir = Split-Path -Parent $cachePath
+
+    # 1. Tiny local cache first (instant).
+    if (Test-Path -LiteralPath $cachePath) {
+        try {
+            $script:GemmaModelsDevCache = Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($null -ne $script:GemmaModelsDevCache) {
+                $age = (Get-Date) - (Get-Item -LiteralPath $cachePath).LastWriteTime
+                if ($age.TotalHours -ge 24) { Start-GemmaModelsDevRefresh -CachePath $cachePath }
+                return $script:GemmaModelsDevCache
+            }
+        } catch { $script:GemmaModelsDevCache = $null }
+    }
+
+    # 2. No usable cache: fetch the catalog now (one time), keep only the NVIDIA
+    #    slice, and save that small file.
+    try {
+        $catalog = Invoke-RestMethod -Uri 'https://models.dev/api.json' -TimeoutSec 30 -ErrorAction Stop
+        $nvidia = $null
+        if ($null -ne $catalog) {
+            $provider = $catalog.PSObject.Properties['nvidia']
+            if ($null -ne $provider) { $nvidia = $provider.Value }
+        }
+        $script:GemmaModelsDevCache = $nvidia
+        if ($null -ne $nvidia) {
+            try {
+                if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+                $nvidia | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $cachePath -Encoding UTF8
+            } catch {}
+        }
+    } catch { $script:GemmaModelsDevCache = $null }
+    return $script:GemmaModelsDevCache
+}
+
+function Start-GemmaModelsDevRefresh {
+    param([string]$CachePath)
+    # Re-download models.dev in a detached background process, extract the NVIDIA
+    # slice, and overwrite the tiny cache. Best effort: failures are ignored and
+    # the existing cache stays in use. Never blocks the current run.
+    try {
+        $cachePathLiteral = [char]39 + $CachePath + [char]39
+        $body = @(
+            "$ErrorActionPreference = 'SilentlyContinue'",
+            "$cachePath = $cachePathLiteral",
+            "try { $catalog = Invoke-RestMethod -Uri 'https://models.dev/api.json' -TimeoutSec 30; if ($null -ne $catalog) { $provider = $catalog.PSObject.Properties['nvidia']; if ($null -ne $provider) { $provider.Value | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $cachePath -Encoding UTF8 } } } catch {}"
+        ) -join [Environment]::NewLine
+        $tempScript = Join-Path ([Path]::GetTempPath()) ('gemma-modelsdev-refresh-' + [Guid]::NewGuid().ToString('N') + '.ps1')
+        $body | Set-Content -LiteralPath $tempScript -Encoding UTF8
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', $tempScript) -WindowStyle Hidden
+    } catch {}
+}
+
+function Get-GemmaNvidiaModelInfo {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # Returns the models.dev entry for an NVIDIA model: context/output limits and
+    # reasoning options. $null when the catalog or the model is unavailable.
+    $nvidia = Get-GemmaModelsDevNvidia
+    if ($null -eq $nvidia) { return $null }
+    $models = $nvidia.PSObject.Properties['models']
+    if ($null -eq $models -or $null -eq $models.Value) { return $null }
+    $entry = $models.Value.PSObject.Properties[$ModelId]
+    if ($null -eq $entry) { return $null }
+    return $entry.Value
+}
+
+function Get-GemmaNvidiaModelContextWindow {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # The model's context window (input + generated tokens) from models.dev, or
+    # $null when unknown. Used as the proactive trimming limit.
+    $info = Get-GemmaNvidiaModelInfo -ModelId $ModelId
+    if ($null -eq $info) { return $null }
+    $limit = $info.PSObject.Properties['limit']
+    if ($null -eq $limit -or $null -eq $limit.Value.context) { return $null }
+    $context = [int]$limit.Value.context
+    if ($context -le 0) { return $null }
+    return $context
+}
+
+function Get-GemmaNvidiaModelReasoningOptions {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # Returns the reasoning controls models.dev lists for the model as a small
+    # object: @{ Toggle = <bool>; EffortValues = <string[]>; BudgetMax = <int or $null> }.
+    $result = [pscustomobject]@{ Toggle = $false; EffortValues = @(); BudgetMax = $null }
+    $info = Get-GemmaNvidiaModelInfo -ModelId $ModelId
+    if ($null -eq $info) { return $result }
+    $opts = $info.PSObject.Properties['reasoning_options']
+    if ($null -eq $opts) { return $result }
+    foreach ($opt in @($opts.Value)) {
+        if ($null -eq $opt) { continue }
+        $type = [string]$opt.type
+        if ($type -eq 'toggle') { $result.Toggle = $true }
+        elseif ($type -eq 'effort') {
+            $vals = @()
+            if ($null -ne $opt.effort) { $vals = @($opt.effort | ForEach-Object { [string]$_ }) }
+            elseif ($null -ne $opt.values) { $vals = @($opt.values | ForEach-Object { [string]$_ }) }
+            if ($vals.Count -gt 0) { $result.EffortValues = $vals }
+        }
+        elseif ($type -eq 'budget_tokens') {
+            if ($null -ne $opt.max) { $result.BudgetMax = [int]$opt.max }
+        }
+    }
+    return $result
+}
+
+function Get-GemmaNvidiaModelEfforts {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # The reasoning-effort levels the model exposes, per models.dev (lowest first).
+    # Empty when the model has no effort control (toggle-only or no reasoning).
+    $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId $ModelId
+    $vals = @($opts.EffortValues)
+    if ($vals.Count -eq 0) { return @() }
+    # 'default' is the provider default, not a selectable level; drop it.
+    $vals = @($vals | Where-Object { $_ -ne 'default' })
+    $order = @{ none = 0; off = 0; minimal = 1; low = 2; medium = 3; high = 4; ultra = 5; xhigh = 6; max = 7 }
+    return @($vals | Sort-Object -Property @{ Expression = { if ($order.ContainsKey($_)) { $order[$_] } else { 99 } } })
+}
+
+function Get-GemmaNvidiaMaxEffort {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # Highest reasoning-effort level the model exposes, or $null when it has none.
+    $levels = @(Get-GemmaNvidiaModelEfforts -ModelId $ModelId)
+    if ($levels.Count -eq 0) { return $null }
+    return [string]$levels[$levels.Count - 1]
+}
+
+function Test-GemmaNvidiaThinkingSupported {
+    param([Parameter(Mandatory = $true)][string]$ModelId)
+    # $true when the model exposes any reasoning control (toggle, effort, budget).
+    $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId $ModelId
+    return ($opts.Toggle -or $opts.EffortValues.Count -gt 0 -or $null -ne $opts.BudgetMax)
+}
+
+function GemmaNvidiaAuthHeader {
+    $key = ''
+    $keys = @(Get-GemmaNvidiaApiKeys)
+    if ($keys.Count -gt 0) { $key = [string]$keys[0] }
+    return @{ Authorization = "Bearer $key"; 'Content-Type' = 'application/json' }
+}
+
 function ConvertTo-GemmaNvidiaMessages {
     param([object]$SystemInstruction,[System.Collections.IList]$Contents)
     # Reuse OpenAI message normalization; NVIDIA NIM is OpenAI-compatible.
@@ -75,15 +238,28 @@ function Build-GemmaNvidiaChatPayload {
     $tools = @(ConvertTo-GemmaNvidiaTools -GeminiTools $GeminiTools)
     if ($tools.Count -gt 0) { $payload.tools = $tools; $payload.tool_choice = 'auto' }
 
+    # Reasoning control follows what the model actually exposes (models.dev), the
+    # same way OpenCode handles NVIDIA models:
+    #   - effort models (e.g. kimi, nemotron-3-ultra): send reasoning_effort.
+    #   - toggle models (e.g. qwen, nemotron super-vl): flip chat_template_kwargs.enable_thinking.
+    #   - 'default': send nothing and let the API decide.
     $effectiveEffort = Get-GemmaRequestEffort -Provider 'nvidia' -Model $script:MODEL
-    if (-not [string]::IsNullOrWhiteSpace($effectiveEffort) -and $effectiveEffort -ne 'none') {
-        # NVIDIA NIM accepts reasoning_effort on supported reasoning models.
-        $payload.reasoning_effort = $effectiveEffort
-        # Also request thinking via chat_template_kwargs for Nemotron-style models.
-        $payload.chat_template_kwargs = @{ enable_thinking = $true }
+    $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$script:MODEL)
+    $isEffortModel = ($opts.EffortValues.Count -gt 0)
+
+    if ([string]::IsNullOrWhiteSpace($effectiveEffort) -or $effectiveEffort -eq 'default') {
+        # API default: send no reasoning control.
+    } elseif ($isEffortModel) {
+        # Effort model: a concrete level maps to reasoning_effort; off/none disables.
+        if ($effectiveEffort -eq 'off' -or $effectiveEffort -eq 'none') {
+            $payload.chat_template_kwargs = @{ enable_thinking = $false }
+        } else {
+            $payload.reasoning_effort = $effectiveEffort
+        }
     } else {
-        # Keep thoughts available by default for NVIDIA per product behavior.
-        $payload.chat_template_kwargs = @{ enable_thinking = $true }
+        # Toggle model (or unknown): control thinking on/off via the chat template.
+        $thinkingOn = -not ($effectiveEffort -eq 'off' -or $effectiveEffort -eq 'none')
+        $payload.chat_template_kwargs = @{ enable_thinking = $thinkingOn }
     }
 
     if ($null -ne $MIRA_NVIDIA_MAX_TOKENS) { $payload.max_tokens = [int]$MIRA_NVIDIA_MAX_TOKENS }

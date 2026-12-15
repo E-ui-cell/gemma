@@ -1,4 +1,4 @@
-    $toolConfiguration = Get-GemmaToolConfiguration
+﻿    $toolConfiguration = Get-GemmaToolConfiguration
     $GeminiTools = $toolConfiguration.Tools
     $GeminiToolConfig = $toolConfiguration.ToolConfig
 
@@ -15,6 +15,10 @@
     $turnStopwatch = [Diagnostics.Stopwatch]::StartNew()
     $turnPromptTokens = 0
     $turnCompletionTokens = 0
+    # Set when a provider reports a context-length error. The tool loop then
+    # trims the oldest turns from $Contents and retries the round instead of
+    # leaving the session permanently stuck.
+    $contextOverflowRetriesUsed = 0
 
     try {
         # Native Search is conditional, not mandatory for ordinary conversation.
@@ -38,26 +42,28 @@
             }
         }
 
+        # Keep the transcript within the estimated context window before every
+        # request. Oldest turns are dropped first; whole turns are removed so
+        # functionCall/functionResponse pairing is never broken.
+        [void](Invoke-GemmaHistoryCompaction -History $Contents)
+
         $usingOpenAI = ($script:Provider -eq 'openai')
         $usingNvidia = ($script:Provider -eq 'nvidia')
-        $usingOpenCode = ($script:Provider -eq 'opencode')
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
+        $providerLabel = if ($script:Provider -eq 'antigravity') { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
         if ($usingOpenAIResponses) {
             $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingOpenAI) {
             $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
         } elseif ($usingNvidia) {
             $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
-        } elseif ($usingOpenCode) {
-            # Built separately below: the local server expects a single prompt.
-            $payloadObj = $null
         } else {
             $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
         $streamNvidia = ($usingNvidia -and $streamMode -ne 'off')
-        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and (-not $usingOpenCode) -and $streamMode -ne 'off')
+        $streamGoogle = ((-not $usingOpenAI) -and (-not $usingNvidia) -and $streamMode -ne 'off')
         $streamingActive = ($streamOpenAIResponses -or $streamGoogle -or $streamNvidia)
         if ($streamOpenAIResponses -or $streamNvidia) {
             # SSE streaming (OpenAI Responses for Luna, OpenAI-compatible chat completions for NVIDIA).
@@ -103,18 +109,6 @@
             $url = 'https://integrate.api.nvidia.com/v1/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'nvidia'
-        } elseif ($usingOpenCode) {
-            # The local OpenCode server holds the temporary free-model
-            # credential. A session is created up front so the generic
-            # non-streaming request path can post the prompt to /generate.
-            $requestApiKeys = @('local')
-            $requestKeyIndex = 0
-            $opencodePrompt = Build-GemmaOpenCodePrompt -SystemInstruction $SystemInstruction -Contents $Contents
-            $opencodeRequest = New-GemmaOpenCodeRequest -Prompt $opencodePrompt -Model ([string]$script:MODEL)
-            $jsonPayload = [string]$opencodeRequest.Body
-            $url = [string]$opencodeRequest.Url
-            $requestHeaders = $opencodeRequest.Headers
-            $requestProviderName = 'opencode'
         } else {
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
@@ -137,6 +131,7 @@
             ErrorType = ''
             StreamEventType = ''
             ErrorMessage = ''
+            ContextOverflow = $false
         })
 
         $oldTreatControlCAsInput = $null
@@ -641,6 +636,10 @@
                                 }
                                 if ($status -eq 403) { throw $lastFailure }
 
+                                if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
+                                    $requestStats.ContextOverflow = $true
+                                }
+
                                 $thoughtOnlyResponse = ($failureMessage -match '(?i)thought summaries but no final response text')
                                 if ($thoughtOnlyResponse -and $attempt -gt 0) { throw $lastFailure }
                                 # A capacity error is retried once, using Google's RetryInfo delay.
@@ -701,6 +700,9 @@
                                     throw $lastFailure
                                 }
                                 if ($status -eq 403) { throw $lastFailure }
+                                if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
+                                    $requestStats.ContextOverflow = $true
+                                }
                                 if ($status -eq 429 -and $reason -match '(?i)BILLING_DISABLED|QUOTA_EXCEEDED|RESOURCE_EXHAUSTED') {
                                     if ($reason -match '(?i)BILLING_DISABLED') { throw $lastFailure }
                                 }
@@ -973,6 +975,9 @@
                                 $requestStats.ErrorMessage = if (-not [string]::IsNullOrWhiteSpace($errorMessage)) { $errorMessage } else { [string]$_.Exception.Message }
                                 $detail = if (-not [string]::IsNullOrWhiteSpace($errorBody)) { $errorBody } else { $_.Exception.Message }
                                 $lastFailure = "NVIDIA API request failed (HTTP $status, key slot $($keyIndex + 1)/$($keyPool.Count)): $detail"
+                                if (Test-GemmaContextOverflowError -ErrorRecord $_ -Status $status) {
+                                    $requestStats.ContextOverflow = $true
+                                }
                                 $transient = ($status -in @(408,409,429,500,502,503,504)) -or ([string]$_.Exception.Message -match '(?i)timeout|connection reset|connection closed|name resolution|unexpected end|unexpected eof|stream ended')
                                 $keyFailure = ($status -in @(401,403)) -or
                                     ($errorCode -in @('invalid_api_key','incorrect_api_key','authentication_error','insufficient_permissions','permission_denied','rate_limit_exceeded','insufficient_quota'))
@@ -1245,6 +1250,10 @@
                                 }
                                 if ($status -eq 403) { throw $lastFailure }
 
+                                if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
+                                    $requestStats.ContextOverflow = $true
+                                }
+
                                 # Transient service/ramp-limit errors retry the same key first.
                                 # The replay buffer suppresses text already shown to the user.
                                 $retryErrorCodes = @('rate_limit_error','slow_down','server_error','server_overloaded','server_is_overloaded','internal_server_error','service_unavailable_error')
@@ -1274,32 +1283,7 @@
                 }
                 $sendPlainRequest = {
                     param($uri, $bodyBytes, $headers, $name)
-                    if ($name -ne 'opencode') {
-                        return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 180 -ErrorAction Stop
-                    }
-                    # The OpenCode server sends application/json without a
-                    # charset, and Windows PowerShell 5.1 then decodes the body
-                    # as Latin-1, mangling UTF-8 text (for example Cyrillic).
-                    # Read the response explicitly as UTF-8.
-                    $webRequest = [System.Net.HttpWebRequest]::Create($uri)
-                    $webRequest.Method = 'POST'
-                    $webRequest.ContentType = 'application/json; charset=utf-8'
-                    $webRequest.Accept = 'application/json'
-                    $webRequest.Timeout = 180000
-                    $webRequest.ReadWriteTimeout = 180000
-                    foreach ($headerName in @($headers.Keys)) {
-                        if ([string]$headerName -ieq 'Content-Type') { continue }
-                        $webRequest.Headers[[string]$headerName] = [string]$headers[$headerName]
-                    }
-                    $requestStream = $webRequest.GetRequestStream()
-                    try { $requestStream.Write($bodyBytes, 0, $bodyBytes.Length) } finally { $requestStream.Dispose() }
-                    $webResponse = $webRequest.GetResponse()
-                    try {
-                        $responseStream = $webResponse.GetResponseStream()
-                        $responseReader = New-Object System.IO.StreamReader($responseStream, [System.Text.Encoding]::UTF8)
-                        try { $responseText = $responseReader.ReadToEnd() } finally { $responseReader.Dispose() }
-                    } finally { $webResponse.Close() }
-                    return ($responseText | ConvertFrom-Json)
+                    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 180 -ErrorAction Stop
                 }
                 for ($attempt = 0; $attempt -lt 4; $attempt++) {
                     $requestStats.HttpAttempts = [int]$requestStats.HttpAttempts + 1
@@ -1312,6 +1296,9 @@
                             try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$response.Headers['Retry-After']) } catch {}
                         }
                         $message = [string]$failure.Exception.Message
+                        if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
+                            $requestStats.ContextOverflow = $true
+                        }
                         $transient = ($status -in @(408,429,500,502,503,504)) -or ($message -match '(?i)timeout|temporarily unavailable|connection reset|connection closed|name resolution')
                         if (-not $transient -or $attempt -ge 3) { throw }
                         if ($retryAfter -gt 0) { $delay = [Math]::Min(30,$retryAfter) } else { $delay = [Math]::Min(12,2 * [Math]::Pow(2,$attempt)) }
@@ -1510,6 +1497,20 @@
             $hasRunspaceError = ($null -ne $endInvokeFailure -or $powershell.Streams.Error.Count -gt 0)
             $runspaceErrors = @($powershell.Streams.Error)
 
+            # Context window exceeded: the request worker flagged it through the
+            # shared stats hashtable. Trim the oldest turns and retry this round
+            # instead of failing the session permanently. Bounded to a few retries.
+            if ($requestStats.ContextOverflow -and $contextOverflowRetriesUsed -lt 3) {
+                $contextOverflowRetriesUsed++
+                $dropped = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
+                if ($dropped -gt 0) {
+                    Write-Host ("[context] {0} reported a context-length error; dropped {1} oldest turn(s) and retrying the round." -f $requestProviderName, $dropped) -ForegroundColor Yellow
+                    $toolRounds--
+                    continue
+                }
+                Write-Host '[context] Context-length error reported but the transcript is already minimal; use .clear to start fresh.' -ForegroundColor Yellow
+            }
+
             if ($hasRunspaceError) {
                 if ($usingOpenAI -and $requestApiKeys.Count -gt 1 -and
                     $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
@@ -1548,7 +1549,7 @@
                                 $failureStream.Dispose()
                             }
                         } catch {}
-                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } elseif ($usingOpenCode) { 'OpenCode' } else { 'Gemini API' }
+                        $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
                         if ($failureBody) {
                             Write-Host ("[{0} API Failure]: HTTP {1}" -f $requestProviderLabel,$failureStatus) -ForegroundColor Red
                             Write-Host $failureBody -ForegroundColor Gray
@@ -1656,10 +1657,6 @@
                 $requestStats.LastKeyIndex = $usedKeyIndex
                 $requestStats.KeyCount = $requestApiKeys.Count
                 $response = ConvertFrom-GemmaNvidiaChatResponse -Response $response
-            } elseif ($usingOpenCode) {
-                $requestStats.LastKeyIndex = 0
-                $requestStats.KeyCount = 1
-                $response = ConvertFrom-GemmaOpenCodeResponse -Response $response
             } elseif ($requestProviderName -eq 'gemini') {
                 $usedKeyIndex = $requestKeyIndex
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
@@ -1690,11 +1687,11 @@
 
             if ($null -eq $response.candidates -or @($response.candidates).Count -eq 0) {
                 $candidateFailureCode = 'NO_CANDIDATES'
-                $candidateFailureMessage = 'Google returned no candidates. Possible safety filter block or malformed request context.'
+                $candidateFailureMessage = ('{0} returned no candidates. Possible safety filter block or malformed request context.' -f $providerLabel)
                 if ($null -ne $response.error) {
                     $candidateFailureCode = if ($null -ne $response.error.code) { [string]$response.error.code } else { 'GOOGLE_API_ERROR' }
                     $candidateFailureMessage = [string]$response.error.message
-                    if ([string]::IsNullOrWhiteSpace($candidateFailureMessage)) { $candidateFailureMessage = 'Google returned an error without a message.' }
+                    if ([string]::IsNullOrWhiteSpace($candidateFailureMessage)) { $candidateFailureMessage = ('{0} returned an error without a message.' -f $providerLabel) }
                 }
                 Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -InputTokens $roundPromptTokens -OutputTokens $roundCompletionTokens -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode $candidateFailureCode -ErrorMessage $candidateFailureMessage
                 throw $candidateFailureMessage
@@ -1721,8 +1718,14 @@
             }
             if (-not $hasContentParts) {
                 $reason = [string]$response.candidates[0].finishReason
-                $failureReason = if ([string]::IsNullOrWhiteSpace($reason)) { 'unspecified (Google omitted finishReason)' } else { $reason }
-                $candidateFailureMessage = "Google returned no response text or function calls (finishReason: $failureReason)."
+                $failureReason = if ([string]::IsNullOrWhiteSpace($reason)) { 'unspecified (provider omitted finishReason)' } else { $reason }
+                if ($failureReason -match '(?i)^(length|max_tokens)$') {
+                    # The model spent its whole completion budget (often on hidden
+                    # reasoning) without emitting any final text or tool call.
+                    $candidateFailureMessage = ("{0} used its entire output-token budget on reasoning without producing a final answer (finishReason: {1}). Raise the max output tokens or lower the reasoning effort." -f $providerLabel, $failureReason)
+                } else {
+                    $candidateFailureMessage = ("{0} returned no response text or function calls (finishReason: {1})." -f $providerLabel, $failureReason)
+                }
                 Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -InputTokens $roundPromptTokens -OutputTokens $roundCompletionTokens -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode 'EMPTY_CANDIDATE_CONTENT' -ErrorMessage $candidateFailureMessage
                 throw $candidateFailureMessage
             }

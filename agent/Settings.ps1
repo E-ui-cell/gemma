@@ -1,4 +1,4 @@
-function Invoke-GemmaOneShotCommand {
+﻿function Invoke-GemmaOneShotCommand {
     param([string]$Argument = '',[System.Collections.ArrayList]$Contents)
 
     $value = $Argument.Trim().ToLowerInvariant()
@@ -45,11 +45,38 @@ function Invoke-GemmaEffortCommand {
         $activeEffort = Get-GemmaEffortStatusText -Provider $script:Provider -Model $script:MODEL
         Write-Host "[Shared effort: $script:Effort]" -ForegroundColor Cyan
         Write-Host "[Active request: $activeEffort]" -ForegroundColor DarkGray
-        Write-Host 'Usage: .effort low | .effort medium | .effort high' -ForegroundColor DarkGray
+        Write-Host 'Usage: .effort default | .effort max | .effort off' -ForegroundColor DarkGray
+        Write-Host '       .effort low | medium | high | xhigh  (where the model supports them)' -ForegroundColor DarkGray
+        if ($script:Provider -eq 'nvidia') {
+            $levels = @()
+            if (Get-Command Get-GemmaNvidiaModelEfforts -ErrorAction SilentlyContinue) {
+                $levels = @(Get-GemmaNvidiaModelEfforts -ModelId ([string]$script:MODEL))
+            }
+            $toggle = $false
+            if (Get-Command Get-GemmaNvidiaModelReasoningOptions -ErrorAction SilentlyContinue) {
+                $toggle = (Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$script:MODEL)).Toggle
+            }
+            if ($levels.Count -gt 0) {
+                Write-Host "[This model's reasoning levels: $($levels -join ', ')]" -ForegroundColor DarkGray
+            } elseif ($toggle) {
+                Write-Host '[This model only toggles thinking: use .effort default (on) or .effort off]' -ForegroundColor DarkGray
+            } else {
+                Write-Host '[This model exposes no reasoning control; use .effort default]' -ForegroundColor DarkGray
+            }
+        }
         return
     }
-    if ($value -notin @('low','medium','high')) {
-        Write-Host 'Usage: .effort low | .effort medium | .effort high' -ForegroundColor Yellow
+    # Accept 'default', 'max', 'off' plus the concrete levels each provider allows.
+    $accepted = @('default','max','off','none','minimal','low','medium','high','ultra','xhigh')
+    if ($value -notin $accepted) {
+        Write-Host 'Usage: .effort default | .effort max | .effort off | .effort low|medium|high|xhigh' -ForegroundColor Yellow
+        return
+    }
+    try {
+        # Validate against the active provider/model (resolves 'max' to a real level).
+        $null = Get-GemmaEffortResolution -Provider $script:Provider -Model $script:MODEL -OverrideValue $value
+    } catch {
+        Write-Host "[effort] $($_.Exception.Message)" -ForegroundColor Yellow
         return
     }
     $script:Effort = $value
@@ -205,7 +232,7 @@ function Invoke-GemmaAgentCommand {
 
 function Add-GemmaUsageRecord {
     param(
-        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider,
+        [Parameter(Mandatory=$true)][ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider,
         [Parameter(Mandatory=$true)][string]$Model,
         [bool]$Succeeded = $true,
         [int]$InputTokens = 0,
@@ -340,7 +367,6 @@ function Invoke-GemmaUsageCommand {
         'gemini' { 'Google AI Studio API' }
         'antigravity' { 'Antigravity' }
         'nvidia' { 'NVIDIA NIM' }
-        'opencode' { 'OpenCode (free models)' }
         default { if ($activeProvider) { $activeProvider } else { 'Unknown provider' } }
     }
 
@@ -445,20 +471,6 @@ function Invoke-GemmaUsageCommand {
                 }
             } catch {
                 Write-Host 'Antigravity OAuth: could not inspect local token status.' -ForegroundColor Yellow
-            }
-        }
-        'opencode' {
-            try {
-                $service = Get-GemmaOpenCodeService -NoStart
-                if ($null -ne $service) {
-                    Write-Host ("OpenCode service: {0} (temporary credentials loaded from service.json)" -f $service.Url) -ForegroundColor DarkGray
-                } else {
-                    Write-Host 'OpenCode service: not running; it will be started automatically on the next request.' -ForegroundColor Yellow
-                }
-                $opencodeModels = @(Get-GemmaOpenCodeModels)
-                Write-Host ("OpenCode free models: {0} available" -f $opencodeModels.Count) -ForegroundColor DarkGray
-            } catch {
-                Write-Host ('OpenCode service: could not inspect (' + $_.Exception.Message + ')') -ForegroundColor Yellow
             }
         }
         default {

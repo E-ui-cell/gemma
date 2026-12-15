@@ -1,4 +1,4 @@
-# Unified model picker. Provider identity is carried by each catalogue entry.
+﻿# Unified model picker. Provider identity is carried by each catalogue entry.
 
 if ($null -eq $script:GemmaModelCatalogCache) { $script:GemmaModelCatalogCache = $null }
 if ($null -eq $script:GemmaModelCatalogCacheAt) { $script:GemmaModelCatalogCacheAt = [DateTime]::MinValue }
@@ -72,16 +72,6 @@ function Get-GemmaModelCatalog {
         $statuses['openai'] = 'No OpenAI model configured'
     }
 
-    # OpenCode free models, served through the local OpenCode server. The
-    # catalogue is static if the server is not running, and refreshed from
-    # /api/model when it is.
-    $openCodeModels = @(Get-GemmaOpenCodeModels)
-    foreach ($item in $openCodeModels) {
-        Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'opencode' -Item $item
-    }
-    if ($openCodeModels.Count -eq 0) {
-        $statuses['opencode'] = 'No free OpenCode models available'
-    }
 
     # NVIDIA NIM: fetch only free chat-capable models from integrate catalog.
     $nvidiaKeys = @(Get-GemmaNvidiaApiKeys)
@@ -163,7 +153,6 @@ function Read-GemmaModelSelection {
     $modelList = @($Models)
     if ($null -eq $ProviderStatuses) { $ProviderStatuses = @{} }
     $providerDefinitions = @(
-        [pscustomobject]@{ Id = 'opencode'; Label = 'OpenCode (free models)' },
         [pscustomobject]@{ Id = 'openai'; Label = 'OpenAI' },
         [pscustomobject]@{ Id = 'nvidia'; Label = 'NVIDIA NIM' },
         [pscustomobject]@{ Id = 'antigravity'; Label = 'Antigravity' },
@@ -431,7 +420,7 @@ function Read-GemmaModelSelection {
 
 function Set-GemmaActiveModel {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','antigravity','gemini','opencode')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','antigravity','gemini')][string]$Provider,
         [Parameter(Mandatory = $true)][string]$Model
     )
 
@@ -460,7 +449,6 @@ function Set-GemmaActiveModel {
         'nvidia' { 'NVIDIA NIM' }
         'antigravity' { 'Antigravity' }
         'gemini' { 'Google AI Studio API' }
-        'opencode' { 'OpenCode (free models)' }
     }
     Write-Host (([Environment]::NewLine) + '[Provider: ' + $providerLabel + ' | Model: ' + $script:MODEL + ']') -ForegroundColor Green
     $effortStatus = Get-GemmaEffortStatusText -Provider $Provider -Model $Model
@@ -483,14 +471,14 @@ function Invoke-GemmaModelPicker {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
-        if ($requested -match '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio|opencode)[:/]?$') {
+        if ($requested -match '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/]?$') {
             Write-Host '[A provider prefix needs a model ID. Run .model to browse all providers.]' -ForegroundColor Yellow
             return
         }
 
         $providerMatch = [regex]::Match(
             $requested,
-            '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio|opencode)[:/](.+)$',
+            '^(openai|nvidia|nim|antigravity|gemini|google-ai-studio|googleai|aistudio)[:/](.+)$',
             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
         )
         if ($providerMatch.Success) {
@@ -499,7 +487,6 @@ function Invoke-GemmaModelPicker {
             switch ($providerName) {
                 'openai' { $explicitProvider = 'openai' }
                 'antigravity' { $explicitProvider = 'antigravity' }
-                'opencode' { $explicitProvider = 'opencode' }
                 { $_ -in @('gemini','google-ai-studio','googleai','aistudio') } { $explicitProvider = 'gemini' }
             }
         }

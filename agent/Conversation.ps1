@@ -1,21 +1,28 @@
-function Get-GemmaEffortResolution {
+﻿function Get-GemmaEffortResolution {
     param(
-        [ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider = $script:Provider,
-        [string]$Model = $script:MODEL
+        [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
+        [string]$Model = $script:MODEL,
+        [string]$OverrideValue = ''
     )
 
     # Resolution order: shared .effort -> provider override -> model override.
-    # A configured, more-specific override always takes precedence.
-    $value = [string]$script:Effort
+    # A configured, more-specific override always takes precedence. -OverrideValue
+    # lets callers (the .effort command) validate a value before committing it.
+    $value = if (-not [string]::IsNullOrWhiteSpace($OverrideValue)) { [string]$OverrideValue } else { [string]$script:Effort }
     $source = 'shared setting'
     $providerOverride = switch ($Provider) {
         'openai' { $MIRA_OPENAI_EFFORT }
         'gemini' { $MIRA_GEMINI_EFFORT }
         'antigravity' { $MIRA_ANTIGRAVITY_EFFORT }
         'nvidia' { $MIRA_NVIDIA_EFFORT }
-        'opencode' { $MIRA_OPENCODE_EFFORT }
     }
-    if (-not [string]::IsNullOrWhiteSpace([string]$providerOverride)) {
+    # The provider config value is a startup default only. 'default' is inert (it
+    # means "use the API default"), so it never overrides a real runtime choice;
+    # a concrete provider override applies only while the runtime effort is still
+    # the inert default. An explicit .effort selection always wins.
+    $runtimeIsDefault = ([string]::IsNullOrWhiteSpace([string]$script:Effort) -or ([string]$script:Effort).Trim().ToLowerInvariant() -eq 'default')
+    if (-not [string]::IsNullOrWhiteSpace([string]$providerOverride) -and
+        ([string]$providerOverride).Trim().ToLowerInvariant() -ne 'default' -and $runtimeIsDefault) {
         $value = [string]$providerOverride
         $source = "$Provider override"
     }
@@ -27,15 +34,56 @@ function Get-GemmaEffortResolution {
     }
 
     $value = $value.Trim().ToLowerInvariant()
-    $allowed = if ($Provider -in @('openai','opencode')) {
+
+    # 'default' means "use the API/model default": no reasoning_effort is sent.
+    # 'max' means "highest level this model exposes", resolved per model below.
+    # 'off' disables thinking where the model supports it.
+    if ($value -eq 'default') {
+        return [pscustomobject]@{
+            Provider = $Provider
+            Model = $Model
+            Effort = 'default'
+            Source = $source
+            Parameter = $null
+            Supported = $false
+        }
+    }
+
+    if ($value -eq 'max' -and $Provider -eq 'nvidia') {
+        # Resolve 'max' to whatever the model actually exposes (models.dev), the
+        # same way OpenCode does. Effort models map to their highest level;
+        # toggle-only models (qwen, nemotron super-vl) map to 'high', which the
+        # payload builder turns into enable_thinking=true.
+        $maxEffort = $null
+        if (Get-Command Get-GemmaNvidiaMaxEffort -ErrorAction SilentlyContinue) {
+            $maxEffort = Get-GemmaNvidiaMaxEffort -ModelId ([string]$Model)
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$maxEffort)) {
+            $value = [string]$maxEffort
+            $source = "$source (max for $Model = $value)"
+        } elseif ((Get-Command Get-GemmaNvidiaModelReasoningOptions -ErrorAction SilentlyContinue) -and
+                  (Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$Model)).Toggle) {
+            $value = 'high'
+            $source = "$source (thinking on for $Model)"
+        } else {
+            throw "The model '$Model' exposes no reasoning control, so 'max' cannot be resolved. Use .effort default instead."
+        }
+    }
+
+    if ($value -eq 'off' -and $Provider -eq 'nvidia') {
+        # 'off' disables thinking; handled by the payload builder via enable_thinking=false.
+        $source = "$source (thinking off)"
+    }
+
+    $allowed = if ($Provider -eq 'openai') {
         @('none','minimal','low','medium','high','xhigh','max')
     } elseif ($Provider -eq 'nvidia') {
-        @('none','low','medium','high')
+        @('none','off','minimal','low','medium','high','ultra','xhigh','max')
     } else {
         @('low','medium','high')
     }
     if ($value -notin $allowed) {
-        throw "Invalid $Provider reasoning effort '$value'. Allowed values: $($allowed -join ', ')."
+        throw "Invalid $Provider reasoning effort '$value'. Allowed values: $($allowed -join ', '). Use '.effort default' for the API default or '.effort max' for the highest this model supports."
     }
 
     $parameter = $null
@@ -44,11 +92,6 @@ function Get-GemmaEffortResolution {
     } elseif ($Provider -eq 'nvidia') {
         # NVIDIA NIM uses OpenAI-compatible reasoning_effort on supported models.
         $parameter = 'reasoning_effort'
-    } elseif ($Provider -eq 'opencode') {
-        # Free models expose named variants (for example low/high/max) that
-        # select the upstream reasoning effort; the variant is set on the
-        # session's model reference. Models without variants ignore it.
-        if ($value -ne 'none') { $parameter = 'model.variant' }
     } elseif ($Model -match '(?i)gemini[-.]?3') {
         $parameter = 'generationConfig.thinkingConfig.thinkingLevel'
     } elseif ($Model -match '(?i)gemini[-.]?2.5') {
@@ -67,7 +110,7 @@ function Get-GemmaEffortResolution {
 
 function Get-GemmaEffectiveEffort {
     param(
-        [ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     return (Get-GemmaEffortResolution -Provider $Provider -Model $Model).Effort
@@ -75,7 +118,7 @@ function Get-GemmaEffectiveEffort {
 
 function Get-GemmaRequestEffort {
     param(
-        [ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     # Keep the reported value identical to the value serialized into the request.
@@ -85,7 +128,7 @@ function Get-GemmaRequestEffort {
 
 function Get-GemmaEffortStatusText {
     param(
-        [ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider = $script:Provider,
+        [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
     )
     $resolution = Get-GemmaEffortResolution -Provider $Provider -Model $Model
@@ -194,6 +237,118 @@ function New-GemmaFunctionResponseTurn {
     )
     if ($parts.Count -eq 0) { throw 'A Gemini function-response turn requires at least one response.' }
     return @{ role = 'user'; parts = $parts }
+}
+
+
+function Get-GemmaContextTokenLimit {
+    param([string]$Provider = $script:Provider, [string]$Model = $script:MODEL)
+    # Automatic by default: an empty/missing entry returns $null, which disables
+    # proactive trimming. Reactive recovery (trim + retry on a context-length
+    # error) always runs regardless, so no configuration is required. A model or
+    # provider entry in $MIRA_CONTEXT_TOKENS opts into proactive trimming.
+    $table = if ($null -ne $MIRA_CONTEXT_TOKENS -and $MIRA_CONTEXT_TOKENS -is [hashtable]) { $MIRA_CONTEXT_TOKENS } else { @{} }
+    if ($null -ne $Model -and $table.ContainsKey($Model) -and $null -ne $table[$Model]) { return [int]$table[$Model] }
+    if ($null -ne $Provider -and $table.ContainsKey($Provider) -and $null -ne $table[$Provider]) { return [int]$table[$Provider] }
+    # No explicit override: ask the provider for the model's real context window.
+    # NVIDIA advertises context_window in its /v1/models catalog, so it needs no
+    # hardcoding. Other providers return $null here and rely on reactive recovery.
+    if ($Provider -eq 'nvidia' -and $null -ne $Model -and (Get-Command Get-GemmaNvidiaModelContextWindow -ErrorAction SilentlyContinue)) {
+        $window = Get-GemmaNvidiaModelContextWindow -ModelId $Model
+        if ($null -ne $window -and $window -gt 0) { return [int]$window }
+    }
+    return $null
+}
+
+function Get-GemmaTurnEstimatedTokens {
+    param($Turn)
+    # Cheap estimate: ~4 characters per token. No tokenizer dependency; the
+    # value only drives when trimming kicks in.
+    $chars = 0
+    if ($null -eq $Turn -or $null -eq $Turn.parts) { return 0 }
+    foreach ($part in @($Turn.parts)) {
+        if ($null -eq $part) { continue }
+        if ($null -ne $part.text) { $chars += ([string]$part.text).Length }
+        if ($null -ne $part.functionCall) {
+            $chars += ([string]$part.functionCall.name).Length
+            try { $chars += ([string]($part.functionCall.args | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
+        }
+        if ($null -ne $part.functionResponse) {
+            $chars += ([string]$part.functionResponse.name).Length
+            try { $chars += ([string]($part.functionResponse.response | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
+        }
+        if ($null -ne $part.inline_data -or $null -ne $part.inlineData) { $chars += 4096 }
+    }
+    return [int]($chars / 4.0)
+}
+
+function Get-GemmaHistoryEstimatedTokens {
+    param($Contents)
+    $total = 0
+    foreach ($turn in @($Contents)) { $total += Get-GemmaTurnEstimatedTokens -Turn $turn }
+    return $total
+}
+
+function Test-GemmaContextOverflowError {
+    param($ErrorRecord, [int]$Status = 0)
+    # Detects provider "context window exceeded" failures so the caller can
+    # trim history and retry instead of leaving the session permanently stuck.
+    $text = ''
+    if ($null -ne $ErrorRecord) { $text = [string]$ErrorRecord.Exception.Message }
+    if ([string]::IsNullOrWhiteSpace($text)) { return $false }
+    if ($text -match '(?i)context_length_exceeded|request_too_large|maximum context length|context length exceeded|context window|reduce the length|prompt is too long|too many tokens|token limit|exceeds the model|input tokens.*exceed') { return $true }
+    if ($Status -eq 400 -and $text -match '(?i)tokens') { return $true }
+    return $false
+}
+
+function Limit-GemmaHistory {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        [Parameter(Mandatory = $true)][int]$LimitTokens,
+        [string]$Provider = $script:Provider,
+        [string]$Model = $script:MODEL,
+        [switch]$Force
+    )
+    # Keeps the conversation under the estimated token limit by dropping the
+    # oldest turns. Whole turns are removed so functionCall/functionResponse
+    # pairing is never broken. Returns the number of turns dropped.
+    $estimated = Get-GemmaHistoryEstimatedTokens -Contents $History
+    if (-not $Force -and $estimated -le $LimitTokens) { return 0 }
+    if ($History.Count -eq 0) { return 0 }
+
+    # Never trim while the current turn is still appending its first user turn.
+    if ($History.Count -le 1) { return 0 }
+
+    $removed = 0
+    while ($History.Count -gt 1 -and $estimated -gt $LimitTokens) {
+        $oldest = $History[0]
+        $oldestTokens = Get-GemmaTurnEstimatedTokens -Turn $oldest
+        if ($oldestTokens -le 0) { $oldestTokens = 1 }
+        $History.RemoveAt(0)
+        $estimated -= $oldestTokens
+        $removed++
+    }
+    # Routine trimming is silent: dropping the oldest turns to fit the limit is
+    # normal housekeeping, not something worth interrupting the chat for. Only a
+    # genuine problem (the newest turn alone is still too large) is surfaced.
+    if ($removed -gt 0 -and $estimated -gt $LimitTokens) {
+        Write-Host ('[context] Dropped {0} oldest turn(s) but ~{1} tokens remain over the {2} token limit; the newest turn alone is too large.' -f $removed, $estimated, $LimitTokens) -ForegroundColor Yellow
+    }
+    return $removed
+}
+
+function Invoke-GemmaHistoryCompaction {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        [string]$Provider = $script:Provider,
+        [string]$Model = $script:MODEL
+    )
+    # Entry point used before every request and reactively on context errors.
+    # Returns $true when the history changed.
+    $limit = Get-GemmaContextTokenLimit -Provider $Provider -Model $Model
+    if ($null -eq $limit) { return $false }
+    $before = $History.Count
+    [void](Limit-GemmaHistory -History $History -LimitTokens $limit -Provider $Provider -Model $Model)
+    return ($History.Count -ne $before)
 }
 
 function Rollback-MiraTurn {

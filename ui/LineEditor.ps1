@@ -1,4 +1,4 @@
-function Get-GemCommands([string]$p) {
+﻿function Get-GemCommands([string]$p) {
     @(
         Get-Command -CommandType Cmdlet,Function,Alias,Filter,ExternalScript,Application `
             -ErrorAction SilentlyContinue |
@@ -93,6 +93,51 @@ function Write-GemmaStatusLite {
 
     $left = $mode
     $right = $provider + '/' + $model
+
+    # Compact reasoning-effort badge on the right: the selected effort, or 'think'
+    # for toggle-only models. Kept short so it never crowds the model name, and
+    # fully guarded so a lookup failure can never break the input line.
+    try {
+        $effortBadge = ''
+        $resolution = Get-GemmaEffortResolution -Provider $provider -Model $model
+        if ($resolution.Supported) {
+            $effortBadge = [string]$resolution.Effort
+        } elseif ($script:Provider -eq 'nvidia' -and
+                   (Get-Command Get-GemmaNvidiaModelReasoningOptions -ErrorAction SilentlyContinue)) {
+            $nvidiaOpts = Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$model)
+            if ($nvidiaOpts.Toggle) { $effortBadge = 'think' }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($effortBadge)) { $right = $effortBadge + '  ' + $right }
+
+        # Active key slot (e.g. 'key 2/5') so round-robin rotation is visible.
+        # Works for any provider that rotates keys (nvidia, gemini, openai).
+        $keyList = @()
+        $keyIndexValue = $null
+        switch ($script:Provider) {
+            'nvidia' {
+                if (Get-Command Get-GemmaNvidiaApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GemmaNvidiaApiKeys) }
+                $keyIndexValue = $script:MiraNvidiaApiKeyIndex
+            }
+            'gemini' {
+                if (Get-Command Get-GeminiApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GeminiApiKeys) }
+                $keyIndexValue = $script:MiraGeminiApiKeyIndex
+            }
+            'antigravity' {
+                if (Get-Command Get-GeminiApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GeminiApiKeys) }
+                $keyIndexValue = $script:MiraGeminiApiKeyIndex
+            }
+            'openai' {
+                if (Get-Command Get-GemmaOpenAIApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GemmaOpenAIApiKeys) }
+                $keyIndexValue = $script:MiraOpenAIApiKeyIndex
+            }
+        }
+        if ($keyList.Count -gt 1) {
+            $slot = 1
+            if ($null -ne $keyIndexValue) { $slot = ([int]$keyIndexValue % $keyList.Count) + 1 }
+            $right = ('key {0}/{1}  ' -f $slot, $keyList.Count) + $right
+        }
+    } catch { $right = $provider + '/' + $model }
+
     $turnStatus = $script:GemmaPromptStatus
     if ($null -ne $turnStatus) {
         $elapsed = [string]$turnStatus.ElapsedSeconds
