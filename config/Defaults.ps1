@@ -19,7 +19,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # CONFIGURATION & PERSONA INJECTION
 # ==============================================================================
 # ==============================================================================
-# USER CONFIGURATION — all runtime defaults are centralized here
+# USER CONFIGURATION вЂ” all runtime defaults are centralized here
 # ==============================================================================
 # Answer provider and model
 $MIRA_DEFAULT_PROVIDER = 'opencode'          # 'opencode', 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
@@ -35,7 +35,7 @@ $MIRA_OPENCODE_EFFORT = $null                # accepted for consistency; OpenCod
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
-$MIRA_TEMPERATURE = $null                   # 0.0–2.0 where supported
+$MIRA_TEMPERATURE = $null                   # 0.0вЂ“2.0 where supported
 $MIRA_TOP_P = $null
 $MIRA_TOP_K = $null
 $MIRA_MAX_OUTPUT_TOKENS = $null
@@ -48,7 +48,7 @@ $MIRA_STOP_SEQUENCES = $null                # e.g. @('END')
 
 # On-demand Gemini speech playback
 $MIRA_TTS_MODEL = 'gemini-3.8-flash-tts'
-$MIRA_TTS_VOICE = 'Sulafat'
+$MIRA_TTS_VOICE = 'Jori'
 
 # Runtime behavior
 $MIRA_DEFAULT_PERMISSION = 'autopilot'      # 'ask' or 'autopilot'; ASK prompt defaults to Yes
@@ -67,7 +67,7 @@ $MIRA_OPENAI_RESPONSE_FORMAT = $null              # Shared setting; converted to
 
 # NVIDIA NIM settings (OpenAI-compatible Chat Completions at integrate.api.nvidia.com).
 # Only free chat-capable models from the integrate catalog are exposed.
-$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
+$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b'
 $MIRA_NVIDIA_MAX_TOKENS = $null
 $MIRA_NVIDIA_TEMPERATURE = $null
 # OpenCode free models, served by an OpenCode server. GEMMA reads the
@@ -107,11 +107,11 @@ $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
-# API KEY ROTATION — explicit candidates only. No environment-variable discovery.
+# API KEY ROTATION вЂ” explicit candidates only. No environment-variable discovery.
 # Each entry is one account/key candidate; order is the rotation order.
 $script:GeminiApiKeys = @(
-    $env:GEMINI_API_KEY  # API 1 — primary account
-    $env:GEMINI_APIJ     # API 2
+    $env:GEMINI_API_KEY_PRIMARY  # API 1 вЂ” primary account
+    $env:GEMINI_API48     # API 2
 ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
     ForEach-Object { ([string]$_).Trim() }
 $script:MiraGeminiApiKeyIndex = 0
@@ -281,3 +281,4 @@ $script:InApprovedPowerShellTool = $false
 $script:AntigravityProject = $null
 $script:AntigravityWebSearchModelIds = $null
 $script:AntigravityCapabilityProbeAttempted = $false
+

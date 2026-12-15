@@ -1,4 +1,4 @@
-function Get-GemmaEffortResolution {
+﻿function Get-GemmaEffortResolution {
     param(
         [ValidateSet('openai','gemini','antigravity','nvidia','opencode')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL
@@ -43,7 +43,13 @@ function Get-GemmaEffortResolution {
         $parameter = if ($Model -ieq 'gpt-6-luna') { 'reasoning.effort' } else { 'reasoning_effort' }
     } elseif ($Provider -eq 'nvidia') {
         # NVIDIA NIM uses OpenAI-compatible reasoning_effort on supported models.
-        $parameter = 'reasoning_effort'
+        # Only send reasoning_effort for models that declare thinking capability
+        # (supports_thinking in catalog) or have 'reasoning' in the name.
+        # Non-reasoning NIM models ignore reasoning_effort; sending it can
+        # cause the request to hang or time out (observed 209s timeout).
+        if ($Model -match '(?i)reasoning|kimi|qwen4') {
+            $parameter = 'reasoning_effort'
+        }
     } elseif ($Provider -eq 'opencode') {
         # Free models expose named variants (for example low/high/max) that
         # select the upstream reasoning effort; the variant is set on the

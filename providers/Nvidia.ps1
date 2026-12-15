@@ -11,7 +11,7 @@ function Get-GemmaNvidiaDefaultModel {
     if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_NVIDIA_DEFAULT_MODEL)) {
         return [string]$MIRA_NVIDIA_DEFAULT_MODEL
     }
-    return 'nvidia/nemotron-3-nano-30b-a3b'
+    return 'nvidia/nemotron-3-ultra-550b-a55b'
 }
 
 function Test-GemmaNvidiaFreeChatModel {
@@ -146,3 +146,4 @@ function ConvertFrom-GemmaNvidiaChatResponse {
         nvidiaModel = [string]$Response.model
     }
 }
+
