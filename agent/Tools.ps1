@@ -1,3 +1,54 @@
+﻿function Invoke-GemmaScreenshotTool {
+    param([int]$Width = 0, [int]$Height = 0, [int]$X = 0, [int]$Y = 0)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $capX = $X; $capY = $Y; $capW = $Width; $capH = $Height
+        if ($capW -le 0 -or $capH -le 0) { $capX = $bounds.X; $capY = $bounds.Y; $capW = $bounds.Width; $capH = $bounds.Height }
+        $bmp = New-Object System.Drawing.Bitmap($capW, $capH)
+        $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+        $gfx.CopyFromScreen($capX, $capY, 0, 0, $bmp.Size)
+        $gfx.Dispose()
+        $outW = $bmp.Width; $outH = $bmp.Height
+        $longEdge = [Math]::Max($outW, $outH)
+        if ($longEdge -gt $MIRA_MEDIA_MAX_EDGE_PX) {
+            $scale = [double]$MIRA_MEDIA_MAX_EDGE_PX / $longEdge
+            $nw = [Math]::Max(1,[int]($outW * $scale))
+            $nh = [Math]::Max(1,[int]($outH * $scale))
+            $outBmp = New-Object System.Drawing.Bitmap($nw, $nh)
+            $gfx2 = [System.Drawing.Graphics]::FromImage($outBmp)
+            $gfx2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $gfx2.DrawImage($bmp, 0, 0, $nw, $nh)
+            $gfx2.Dispose(); $bmp.Dispose()
+            $bmp = $outBmp; $outW = $nw; $outH = $nh
+        }
+        # Encode as JPEG (moderate quality): screenshots compress ~10x smaller
+        # than PNG with no visible difference to the model.
+        $origBytes = $null
+        try {
+            $pngMs = New-Object System.IO.MemoryStream
+            $bmp.Save($pngMs, [System.Drawing.Imaging.ImageFormat]::Png)
+            $origBytes = $pngMs.ToArray()
+            $pngMs.Dispose()
+        } catch { }
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+        if ($null -eq $codec) { throw 'no JPEG codec available' }
+        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$MIRA_MEDIA_JPEG_QUALITY)
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, $codec, $encParams)
+        $bmp.Dispose()
+        $bytes = $ms.ToArray(); $ms.Dispose()
+        $base64 = [Convert]::ToBase64String($bytes)
+        $origLabel = if ($null -ne $origBytes) { " ($($origBytes.Length) -> $($bytes.Length) bytes)" } else { " ($($bytes.Length) bytes)" }
+        Write-Host "`n[Screen capture: ${outW}x${outH}$origLabel, inline only]" -ForegroundColor DarkYellow
+        return @{ image = @{ mime_type = 'image/jpeg'; data = $base64 }; bytes = $bytes.Length; width = $outW; height = $outH }
+    } catch {
+        return @{ error = "Screen capture failed: $($_.Exception.Message)" }
+    }
+}
+
 function Get-GemmaToolConfiguration {
     if ($script:CommandMode) {
         return @{ Tools = $null; ToolConfig = $null }
@@ -5,13 +56,27 @@ function Get-GemmaToolConfiguration {
 
     $declarations = @(
         @{
+            name = 'screenshot'
+            description = 'Capture the screen and return the image so you can see it. Use this to verify that a compiled program, window, dialog, or UI actually renders and behaves correctly, or whenever you need to see the current display. Returns the screenshot inline for this step only; the image is not re-sent in later turns. Omit width/height/x/y to capture the full primary screen.'
+            parameters = @{
+                type = 'object'
+                properties = @{
+                    width = @{ type = 'integer'; description = 'Capture width in pixels (0 or omitted = full screen).' }
+                    height = @{ type = 'integer'; description = 'Capture height in pixels (0 or omitted = full screen).' }
+                    x = @{ type = 'integer'; description = 'Left edge of the capture region in pixels.' }
+                    y = @{ type = 'integer'; description = 'Top edge of the capture region in pixels.' }
+                }
+                required = @()
+            }
+        },
+        @{
             name = 'get_current_datetime'
             description = 'Returns the current local date and time from the host computer. Use this whenever the current date, current time, weekday, or local timezone is needed. Do not guess the date or time.'
             parameters = @{ type = 'object'; properties = @{} }
         },
         @{
             name = 'run_powershell'
-            description = 'Execute a PowerShell command in the user''s local Windows session. This is the local execution bridge: use PowerShell for native cmdlets, or launch CMD (cmd.exe /c), Python, native Windows APIs, and installed third-party utilities when they are a better fit. Do not assume a utility is unavailable; inspect only when needed. Permission mode is controlled by .ask (read-only commands run automatically, other commands ask once and can be remembered) and .autopilot. Long commands show progress and can be cancelled; execution times out after MIRA_COMMAND_TIMEOUT_SECONDS. Set background=true for servers, watchers, or long-running jobs that should not block the turn, then use get_background_output and stop_background_command.'
+            description = 'Execute a PowerShell command in the user''s local Windows session. This is the local execution bridge: use PowerShell for native cmdlets, or launch CMD (cmd.exe /c), Python, native Windows APIs, and installed third-party utilities when they are a better fit. Do not assume a utility is unavailable; inspect only when needed. Permission mode is controlled by .ask (read-only commands run automatically, other commands ask once and can be remembered) and .autopilot. Long commands show progress and can be cancelled; execution times out after MIRA_COMMAND_TIMEOUT_SECONDS. Set background=true for servers, watchers, or long-running jobs that should not block the turn, then use get_background_output and stop_background_command. EFFICIENCY RULES: one command must fully answer the current question - combine related inspections with a single command using ; separators instead of issuing several sequential commands for the same goal. Never re-run a command whose output is already in context. Prefer one thorough command over many small probes.'
             parameters = @{
                 type = 'object'
                 properties = @{
@@ -128,6 +193,14 @@ function Invoke-GemmaToolCall {
         }
         'get_skill' {
             return Get-GemmaSkill -Name ([string]$Call.args.skill)
+        }
+        'screenshot' {
+            $sw2 = 0; $sh2 = 0; $sx2 = 0; $sy2 = 0
+            if ($null -ne $Call.args.width) { try { $sw2 = [int]$Call.args.width } catch {} }
+            if ($null -ne $Call.args.height) { try { $sh2 = [int]$Call.args.height } catch {} }
+            if ($null -ne $Call.args.x) { try { $sx2 = [int]$Call.args.x } catch {} }
+            if ($null -ne $Call.args.y) { try { $sy2 = [int]$Call.args.y } catch {} }
+            return Invoke-GemmaScreenshotTool -Width $sw2 -Height $sh2 -X $sx2 -Y $sy2
         }
         'web_search' {
             if (-not $script:AgenticWebSearchEnabled) {

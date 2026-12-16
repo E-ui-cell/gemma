@@ -627,13 +627,13 @@ function Invoke-GemmaAntigravityGoogleSearchPreflight {
 
 
 function Invoke-GemmaWebSearch {
-    param([string]$Query)
+    param([string]$Query,[string]$SearchModel = $MIRA_SEARCH_MODEL)
     if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) { throw 'Web search requires Antigravity OAuth. Run .auth login.' }
     if ([string]::IsNullOrWhiteSpace($Query)) { throw 'web_search requires a non-empty query.' }
 
-    # This research agent is invoked only by Gemini Developer API models. It uses
-    # the configured Gemini 3.1 Flash Lite Search model through Antigravity OAuth.
-    $searchModel = $MIRA_SEARCH_MODEL
+    # Antigravity grounds natively with its own selected chat model. Other
+    # providers (gemini API) delegate to the dedicated search model.
+    $searchModel = $SearchModel
     $payload = @{
         systemInstruction = @{ role = 'user'; parts = @(@{ text = 'You are a web research tool. Use Google Search to investigate the supplied query. Return a concise factual research brief, preserve uncertainty and dates, and include source-specific details. Do not invent sources or claim to have searched unless grounding metadata is returned.' }) }
         contents = @(@{ role = 'user'; parts = @(@{ text = "Search the web for this exact request. Return a concise factual research brief grounded in the search results. Request: $Query" }) })
@@ -810,9 +810,14 @@ function Invoke-GemmaWebSearchWithProvider {
     if ($provider -eq 'opencode') { $provider = 'tavily' }
     if ($provider -eq 'keyless') { $provider = 'tavily' }
 
+    # Grounding OFF disables every Google-backed path; the fallback engines
+    # (Tavily/Bing) are what remain.
+    if (-not [bool]$script:GoogleSearchGrounding) {
+        return Invoke-GemmaTavilyWebSearch -Query $Query
+    }
+
     if ($provider -eq 'auto') {
         $canUseGoogle = [bool]$script:GoogleSearchGrounding -and
-            [string]$script:Provider -eq 'gemini' -and
             (Test-Path -LiteralPath (Get-AntigravityTokenPath))
         $provider = if ($canUseGoogle) { 'google' } else { 'tavily' }
     }
@@ -822,10 +827,13 @@ function Invoke-GemmaWebSearchWithProvider {
     }
 
     if ($provider -eq 'google') {
-        if (-not [bool]$script:GoogleSearchGrounding) { throw 'Google Search grounding is off. Use provider=tavily for keyless web search.' }
-        if ([string]$script:Provider -ne 'gemini') { throw 'Google web_search is available only to Gemini Developer API models; use provider=tavily.' }
-        if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) { throw 'Google web_search requires Antigravity OAuth. Run .auth login, or use provider=tavily.' }
-        return Invoke-GemmaWebSearch -Query $Query
+        if (-not [bool]$script:GoogleSearchGrounding) { throw 'Google Search grounding is off.' }
+        if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) { throw 'Google web_search requires Antigravity OAuth. Run .auth login.' }
+        # Antigravity grounds natively with its own selected chat model.
+        # Other providers (gemini API, no grounding on free tier) delegate to
+        # the dedicated search model.
+        $searchModelArg = if ([string]$script:Provider -eq 'antigravity') { $script:MODEL } else { $MIRA_SEARCH_MODEL }
+        return Invoke-GemmaWebSearch -Query $Query -SearchModel $searchModelArg
     }
 
     throw "Unknown web search provider '$provider'. Use auto, tavily, or google."

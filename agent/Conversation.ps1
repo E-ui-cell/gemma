@@ -83,7 +83,10 @@
             $value = 'high'
             $source = "$source (thinking on for $Model)"
         } else {
-            throw "The model '$Model' exposes no reasoning control, so 'max' cannot be resolved. Use .effort default instead."
+            # This provider/model cannot resolve 'max'; fall back to the API
+            # default instead of throwing, so switching models never crashes.
+            $value = 'default'
+            $source = "$source (max unresolvable for $Provider/$Model; using API default)"
         }
     }
 
@@ -97,10 +100,20 @@
     } elseif ($Provider -eq 'nvidia') {
         @('none','off','minimal','low','medium','high','ultra','xhigh','max')
     } else {
-        @('low','medium','high')
+        # Gemini 3 thinkingLevel accepts HIGH; 'max'/'xhigh' are accepted as
+        # aliases for the highest level and mapped below.
+        @('low','medium','high','xhigh','max')
     }
     if ($value -notin $allowed) {
-        throw "Invalid $Provider reasoning effort '$value'. Allowed values: $($allowed -join ', '). Use '.effort default' for the API default or '.effort max' for the highest this model supports."
+        # A stale effort value from a previous provider (e.g. 'max' after
+        # switching away from OpenAI/NVIDIA) must not crash the session or the
+        # model picker; fall back to the API default and tell the user once.
+        if (-not $script:GemmaEffortFallbackWarned) {
+            $script:GemmaEffortFallbackWarned = $true
+            Write-Host "[effort] '$value' is not valid for $Provider; using the API default. Pick a level with .effort." -ForegroundColor Yellow
+        }
+        $value = 'default'
+        $source = "$source (fallback: '$value' invalid for $Provider)"
     }
 
     $parameter = $null
@@ -173,7 +186,8 @@ function Get-GemmaEffortStatusText {
 function Build-GeminiPayload {
     param(
         [object]$SystemInstruction,
-        [object]$Contents
+        [object]$Contents,
+        [int]$CurrentTurnStart = 0
     )
 
     # OpenAI Responses history can carry provider-only fields such as
@@ -191,9 +205,12 @@ function Build-GeminiPayload {
         }
     )
 
+    # Request-time image bounding: only current-turn images are sent inline.
+    $geminiContents = @(ConvertTo-GemmaRequestContents -ContentsObject $geminiContents -CurrentTurnStart $CurrentTurnStart)
+
     $payload = [ordered]@{
         systemInstruction = $SystemInstruction
-        contents          = $geminiContents
+        contents          = (ConvertTo-GemmaBoundedContents -ContentsObject $geminiContents)
     }
 
     if ($null -ne $GeminiTools) {
@@ -219,8 +236,13 @@ function Build-GeminiPayload {
         if ($null -eq $payload.generationConfig) { $payload.generationConfig = @{} }
         switch ($effortResolution.Parameter) {
             'generationConfig.thinkingConfig.thinkingLevel' {
+                $level = switch ($effortResolution.Effort) {
+                    'max' { 'HIGH' }
+                    'xhigh' { 'HIGH' }
+                    default { $effortResolution.Effort.ToUpperInvariant() }
+                }
                 $payload.generationConfig.thinkingConfig = @{
-                    thinkingLevel = $effortResolution.Effort.ToUpperInvariant()
+                    thinkingLevel = $level
                     includeThoughts = [bool]$script:VerboseOutput
                 }
             }
@@ -229,6 +251,8 @@ function Build-GeminiPayload {
                     'low' { 1024 }
                     'medium' { 8192 }
                     'high' { 24576 }
+                    'xhigh' { 24576 }
+                    'max' { 24576 }
                 }
                 $payload.generationConfig.thinkingConfig = @{
                     thinkingBudget = $thinkingBudget
@@ -256,6 +280,218 @@ function Resolve-GemmaRetryAfterSeconds {
     $when = [DateTimeOffset]::MinValue
     if ([DateTimeOffset]::TryParse($trimmed, [ref]$when)) { return [int][Math]::Max(0, [Math]::Ceiling(($when - [DateTimeOffset]::UtcNow).TotalSeconds)) }
     return 0
+}
+
+# ==============================================================================
+# MEDIA (IMAGE) CONTEXT ECONOMY
+# Inline images are kept only for the newest budget-worth per request; older
+# ones become a short text note (opencode boundMedia pattern). Nothing is ever
+# written to disk. $Contents (and .exportsession) keep full fidelity; only the
+# request payload is trimmed.
+# ==============================================================================
+function Get-GemmaMediaBase64Length {
+    param([object]$InlineData)
+    if ($null -eq $InlineData) { return 0 }
+    $data = $InlineData.data
+    if ($null -eq $data) { return 0 }
+    return ([string]$data).Length
+}
+
+function New-GemmaMediaStubText {
+    param([string]$Label, [int]$Bytes, [string]$Note)
+    $sizeKb = [Math]::Round($Bytes / 1KB)
+    return "[Image: $Label, $sizeKb KB. $Note It is not re-sent inline to save context. Ask the user to attach it again or re-run the capture tool if you need to see it once more.]"
+}
+function ConvertTo-GemmaInlineImagePart {
+    # Downscale an in-memory image to the media edge budget and re-encode it as
+    # JPEG so inline payloads stay small. Nothing is written to disk. Returns
+    # $null on failure (caller falls back to the original bytes).
+    param([byte[]]$Bytes, [string]$MimeType = 'image/png')
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $ms = New-Object System.IO.MemoryStream(,$Bytes)
+        $bmp = [System.Drawing.Bitmap]::FromStream($ms)
+        $ms.Dispose()
+        $longEdge = [Math]::Max($bmp.Width, $bmp.Height)
+        if ($longEdge -gt $MIRA_MEDIA_MAX_EDGE_PX) {
+            $scale = [double]$MIRA_MEDIA_MAX_EDGE_PX / $longEdge
+            $nw = [Math]::Max(1,[int]($bmp.Width * $scale))
+            $nh = [Math]::Max(1,[int]($bmp.Height * $scale))
+            $outBmp = New-Object System.Drawing.Bitmap($nw, $nh)
+            $gfx = [System.Drawing.Graphics]::FromImage($outBmp)
+            $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $gfx.DrawImage($bmp, 0, 0, $nw, $nh)
+            $gfx.Dispose(); $bmp.Dispose()
+            $bmp = $outBmp
+        }
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+        if ($null -eq $codec) { $bmp.Dispose(); return $null }
+        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$MIRA_MEDIA_JPEG_QUALITY)
+        $outMs = New-Object System.IO.MemoryStream
+        $bmp.Save($outMs, $codec, $encParams)
+        $bmp.Dispose()
+        $outMs.Dispose()
+        $jpegBytes = $outMs.ToArray()
+        $base64 = [Convert]::ToBase64String($jpegBytes)
+        return @{ inline_data = @{ mime_type = 'image/jpeg'; data = $base64 } }
+    } catch {
+        return $null
+    }
+}
+function Remove-GemmaConsumedImages {
+    # Once a turn's final answer is produced, the model has already seen every
+    # inline image attached earlier in that turn. Replace those image parts with
+    # lightweight text stubs in $Contents so their base64 is never re-sent on
+    # later turns. This is the primary defense against screenshot token burn.
+    param([Parameter(Mandatory = $true)][object]$History, [int]$FromIndex = 0)
+    $dropped = 0
+    $droppedBytes = 0
+    for ($i = $FromIndex; $i -lt @($History).Count; $i++) {
+        $turn = @($History)[$i]
+        if ($null -eq $turn -or $null -eq $turn.parts) { continue }
+        $parts = @($turn.parts)
+        $changed = $false
+        $newParts = New-Object System.Collections.Generic.List[object]
+        foreach ($part in $parts) {
+            if ($null -ne $part -and $null -ne $part.inline_data) {
+                $bytes = Get-GemmaMediaBase64Length -InlineData $part.inline_data
+                $droppedBytes += $bytes
+                [void]$newParts.Add(@{ text = (New-GemmaMediaStubText -Label 'image already analyzed' -Bytes $bytes -Note 'This image was already analyzed in an earlier step.') })
+                $changed = $true
+                $dropped++
+                continue
+            }
+            [void]$newParts.Add($part)
+        }
+        if ($changed) {
+            $History[$i] = @{ role = $turn.role; parts = @($newParts.ToArray()) }
+        }
+    }
+    if ($dropped -gt 0) {
+        Write-Host "[context] dropped $dropped consumed image(s) (~$([math]::Round($droppedBytes/1MB,1)) MB) from history; they will not be re-sent." -ForegroundColor DarkCyan
+    }
+    return $dropped
+}
+
+function ConvertTo-GemmaRequestContents {
+    # Request-time image bounding (opencode boundMedia pattern): only images
+    # attached in the CURRENT turn are sent inline; images from older turns are
+    # replaced by text stubs in the request copy. $Contents keeps full fidelity
+    # for .exportsession; only the payload is trimmed. This prevents a single
+    # screenshot from being re-sent on every subsequent round and turn.
+    param([object]$ContentsObject, [int]$CurrentTurnStart = 0)
+    $imageParts = New-Object System.Collections.Generic.List[object]
+    $turnIndex = 0
+    foreach ($turn in @($ContentsObject)) {
+        if ($turnIndex -ge $CurrentTurnStart) {
+            foreach ($part in @($turn.parts)) {
+                if ($null -ne $part -and $null -ne $part.inline_data) {
+                    $size = Get-GemmaMediaBase64Length -InlineData $part.inline_data
+                    [void]$imageParts.Add(@{ turnIndex = $turnIndex; part = $part; size = $size })
+                }
+            }
+        }
+        $turnIndex++
+    }
+    if ($imageParts.Count -eq 0) { return $ContentsObject }
+
+    $trigger = [int]$MIRA_MEDIA_TRIGGER_BYTES
+    $target = [int]$MIRA_MEDIA_TARGET_BYTES
+    $maxCount = [int]$MIRA_MEDIA_MAX_COUNT
+    $total = 0
+    foreach ($ip in $imageParts) { $total += [int]$ip.size }
+    $cut = 0; $kept = 0
+    if ($total -gt $trigger -or $imageParts.Count -gt $maxCount) {
+        for ($i = 0; $i -lt $imageParts.Count; $i++) {
+            $kept += [int]$imageParts[$i].size
+            if ($kept -le $trigger -and ($i + 1 - $cut) -le $maxCount) { continue }
+            while ($kept -gt $target -or ($i + 1 - $cut) -gt $maxCount) {
+                if ($cut -gt $i) { break }
+                $kept -= [int]$imageParts[$cut].size
+                $cut++
+            }
+        }
+    }
+
+    $keptSet = @{}
+    for ($i = $cut; $i -lt $imageParts.Count; $i++) { $keptSet[$i] = $true }
+    $newContents = New-Object System.Collections.Generic.List[object]
+    $imgIdx = 0
+    $turnIdx = 0
+    foreach ($turn in @($ContentsObject)) {
+        $inCurrent = ($turnIdx -ge $CurrentTurnStart)
+        $parts = @($turn.parts)
+        $changed = $false
+        $newParts = New-Object System.Collections.Generic.List[object]
+        foreach ($part in $parts) {
+            if ($null -ne $part -and $null -ne $part.inline_data) {
+                $isKept = $false
+                if ($inCurrent) { $isKept = [bool]$keptSet[$imgIdx]; $imgIdx++ }
+                if (-not $isKept) {
+                    $bytes = Get-GemmaMediaBase64Length -InlineData $part.inline_data
+                    [void]$newParts.Add(@{ text = (New-GemmaMediaStubText -Label 'image from an earlier step' -Bytes $bytes -Note 'Not re-sent to save context.') })
+                    $changed = $true
+                    continue
+                }
+            }
+            [void]$newParts.Add($part)
+        }
+        if ($changed) { $newContents.Add(@{ role = $turn.role; parts = @($newParts.ToArray()) }) }
+        else { $newContents.Add($turn) }
+        $turnIdx++
+    }
+    return @($newContents.ToArray())
+}
+function ConvertTo-GemmaBoundedContents {
+    param([object]$ContentsObject)
+    $trigger = [int]$MIRA_MEDIA_TRIGGER_BYTES
+    $target = [int]$MIRA_MEDIA_TARGET_BYTES
+    $maxCount = [int]$MIRA_MEDIA_MAX_COUNT
+    $imageParts = New-Object System.Collections.Generic.List[object]
+    foreach ($turn in @($ContentsObject)) {
+        foreach ($part in @($turn.parts)) {
+            if ($null -ne $part -and $null -ne $part.inline_data) {
+                $size = Get-GemmaMediaBase64Length -InlineData $part.inline_data
+                [void]$imageParts.Add(@{ turn = $turn; part = $part; size = $size })
+            }
+        }
+    }
+    if ($imageParts.Count -eq 0) { return $ContentsObject }
+    $total = 0
+    foreach ($ip in $imageParts) { $total += [int]$ip.size }
+    if ($total -le $trigger -and $imageParts.Count -le $maxCount) { return $ContentsObject }
+    $cut = 0; $kept = 0
+    for ($i = 0; $i -lt $imageParts.Count; $i++) {
+        $kept += [int]$imageParts[$i].size
+        if ($kept -le $trigger -and ($i + 1 - $cut) -le $maxCount) { continue }
+        while ($kept -gt $target -or ($i + 1 - $cut) -gt $maxCount) {
+            if ($cut -gt $i) { break }
+            $kept -= [int]$imageParts[$cut].size
+            $cut++
+        }
+    }
+    if ($cut -eq 0) { return $ContentsObject }
+    $newContents = New-Object System.Collections.Generic.List[object]
+    $idx = 0
+    foreach ($turn in @($ContentsObject)) {
+        $parts = @($turn.parts)
+        $changed = $false
+        $newParts = New-Object System.Collections.Generic.List[object]
+        foreach ($part in $parts) {
+            if ($null -ne $part -and $null -ne $part.inline_data -and $idx -lt $cut) {
+                $idx++
+                $bytes = Get-GemmaMediaBase64Length -InlineData $part.inline_data
+                [void]$newParts.Add(@{ text = (New-GemmaMediaStubText -Label 'attached image' -Bytes $bytes -Note 'Removed from this request to reduce size.') })
+                $changed = $true
+                continue
+            }
+            [void]$newParts.Add($part)
+        }
+        if ($changed) { $newContents.Add(@{ role = $turn.role; parts = @($newParts.ToArray()) }) }
+        else { $newContents.Add($turn) }
+    }
+    return @($newContents.ToArray())
 }
 
 function New-GemmaFunctionResponseTurn {
@@ -308,7 +544,13 @@ function Get-GemmaTurnEstimatedTokens {
             $chars += ([string]$part.functionResponse.name).Length
             try { $chars += ([string]($part.functionResponse.response | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
         }
-        if ($null -ne $part.inline_data -or $null -ne $part.inlineData) { $chars += 4096 }
+        if ($null -ne $part.inline_data) { $chars += (Get-GemmaMediaBase64Length -InlineData $part.inline_data) }
+        elseif ($null -ne $part.inlineData) {
+            $b64len = 0
+            try { $b64len = ([string]$part.inlineData.data).Length } catch { $b64len = 4096 }
+            if ($b64len -le 0) { $b64len = 4096 }
+            $chars += $b64len
+        }
     }
     return [int]($chars / 4.0)
 }

@@ -234,32 +234,52 @@ function Build-GemmaNvidiaChatPayload {
         model = [string]$script:MODEL
         messages = (ConvertTo-GemmaNvidiaMessages -SystemInstruction $SystemInstruction -Contents $Contents)
         stream = $false
+        # Request token usage so streaming responses report prompt/completion counts.
+        stream_options = @{ include_usage = $true }
     }
     $tools = @(ConvertTo-GemmaNvidiaTools -GeminiTools $GeminiTools)
     if ($tools.Count -gt 0) { $payload.tools = $tools; $payload.tool_choice = 'auto' }
 
     # Reasoning control follows what the model actually exposes (models.dev), the
     # same way OpenCode handles NVIDIA models:
-    #   - effort models (e.g. kimi, nemotron-3-ultra): send reasoning_effort.
+    #   - effort models (e.g. kimi, nemotron-3-ultra): send reasoning_effort,
+    #     clamped to the levels the model documents.
     #   - toggle models (e.g. qwen, nemotron super-vl): flip chat_template_kwargs.enable_thinking.
-    #   - 'default': send nothing and let the API decide.
+    #   - 'default', no-reasoning models, and models MISSING from the catalog:
+    #     send NOTHING. Unknown models must never receive reasoning controls or
+    #     chat_template_kwargs - their endpoints reject them with 400/404.
     $effectiveEffort = Get-GemmaRequestEffort -Provider 'nvidia' -Model $script:MODEL
     $opts = Get-GemmaNvidiaModelReasoningOptions -ModelId ([string]$script:MODEL)
     $isEffortModel = ($opts.EffortValues.Count -gt 0)
+    $catalogKnown = ($null -ne (Get-GemmaNvidiaModelInfo -ModelId ([string]$script:MODEL)))
 
     if ([string]::IsNullOrWhiteSpace($effectiveEffort) -or $effectiveEffort -eq 'default') {
         # API default: send no reasoning control.
     } elseif ($isEffortModel) {
-        # Effort model: a concrete level maps to reasoning_effort; off/none disables.
+        # Effort model: clamp to documented levels; off/none disables thinking.
+        $levels = @(Get-GemmaNvidiaModelEfforts -ModelId ([string]$script:MODEL))
         if ($effectiveEffort -eq 'off' -or $effectiveEffort -eq 'none') {
             $payload.chat_template_kwargs = @{ enable_thinking = $false }
+        } elseif ($levels.Count -gt 0) {
+            $order = @{ none = 0; off = 0; minimal = 1; low = 2; medium = 3; high = 4; ultra = 5; xhigh = 6; max = 7 }
+            $rank = if ($order.ContainsKey($effectiveEffort)) { $order[$effectiveEffort] } else { -1 }
+            $best = $null
+            foreach ($lvl in $levels) {
+                $lrank = if ($order.ContainsKey($lvl)) { $order[$lvl] } else { 99 }
+                if ($lrank -le $rank) { $best = $lvl }
+            }
+            if ($null -eq $best) { $best = [string]$levels[0] }
+            $payload.reasoning_effort = $best
         } else {
             $payload.reasoning_effort = $effectiveEffort
         }
-    } else {
-        # Toggle model (or unknown): control thinking on/off via the chat template.
+    } elseif ($opts.Toggle) {
+        # Documented toggle model: control thinking on/off via the chat template.
         $thinkingOn = -not ($effectiveEffort -eq 'off' -or $effectiveEffort -eq 'none')
         $payload.chat_template_kwargs = @{ enable_thinking = $thinkingOn }
+    } else {
+        # No reasoning control (including models missing from the catalog):
+        # send nothing and let the API decide.
     }
 
     if ($null -ne $MIRA_NVIDIA_MAX_TOKENS) { $payload.max_tokens = [int]$MIRA_NVIDIA_MAX_TOKENS }

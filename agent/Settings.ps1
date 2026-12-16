@@ -80,6 +80,7 @@ function Invoke-GemmaEffortCommand {
         return
     }
     $script:Effort = $value
+    $script:GemmaEffortFallbackWarned = $false
     $activeEffort = Get-GemmaEffortStatusText -Provider $script:Provider -Model $script:MODEL
     Write-Host "[Shared effort set to: $script:Effort | active request: $activeEffort]" -ForegroundColor Green
 }

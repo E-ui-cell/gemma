@@ -23,9 +23,9 @@ if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:OS -eq 'Windows_NT') {
 # ==============================================================================
 # Answer provider and model
 $MIRA_DEFAULT_PROVIDER = 'nvidia'          # 'antigravity', 'gemini', 'openai', or 'nvidia'; no automatic provider switching
-$MIRA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
-$MIRA_NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
-$MIRA_DEFAULT_EFFORT = 'default'             # Shared effort: 'default' = use the API/model default;
+$MIRA_DEFAULT_MODEL = 'qwen/qwen4-35b-a3b'
+$MIRA_NVIDIA_DEFAULT_MODEL = 'qwen/qwen4-35b-a3b'
+$MIRA_DEFAULT_EFFORT = 'max'             # Shared effort: 'default' = use the API/model default;
                                               # 'max' = highest level the model exposes; other providers
                                               # also accept low/medium/high where supported.
 # Provider overrides ($null inherits the shared/default effort).
@@ -33,7 +33,7 @@ $MIRA_OPENAI_EFFORT = $null                  # none, minimal, low, medium, high,
 $MIRA_OPENAI_LUNA_EFFORT = $null            # Optional model-specific override; $null inherits .effort
 $MIRA_GEMINI_EFFORT = $null                  # low, medium, high
 $MIRA_ANTIGRAVITY_EFFORT = $null             # low, medium, high
-$MIRA_NVIDIA_EFFORT = 'default'               # 'default' = API default; 'max' = highest reasoning level the
+$MIRA_NVIDIA_EFFORT = 'max'               # 'default' = API default; 'max' = highest reasoning level the
                                               # model exposes (discovered from the endpoint). NVIDIA models that
                                               # support thinking also accept 'off' via .effort off.
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
@@ -58,6 +58,15 @@ $MIRA_TTS_VOICE = 'Sulafat'
 $MIRA_DEFAULT_PERMISSION = 'autopilot'      # 'ask' or 'autopilot'; ASK prompt defaults to Yes
 $MIRA_DEFAULT_GROUNDING = $true              # Global master switch for all Google Search grounding
 $MIRA_ENABLE_AGENTIC_WEB_SEARCH = $true       # Allow models to call web_search
+# Media (images) context economy, modeled on opencode's boundMedia():
+# inline image bytes are stored to disk and only the newest budget-worth is
+# sent in each request; older images become a short text stub in the payload.
+$MIRA_MEDIA_TRIGGER_BYTES = 4 * 1024 * 1024   # start trimming once inline images exceed this
+$MIRA_MEDIA_TARGET_BYTES  = 2 * 1024 * 1024   # trim oldest images down to this
+$MIRA_MEDIA_MAX_COUNT     = 4                 # keep at most this many inline images per request
+$MIRA_MEDIA_MAX_EDGE_PX   = 1600              # downscale long edge above this before storing
+$MIRA_MEDIA_JPEG_QUALITY  = 80                # JPEG encoder quality when downscaling
+$MIRA_MEDIA_JPEG_QUALITY  = 82                # JPEG encoder quality for stored/downscaled images
 $MIRA_WEB_SEARCH_PROVIDER = 'auto'             # auto, tavily (keyless or TAVILY_API_KEY), google
 $MIRA_DEFAULT_VERBOSE = $false                # Show provider thought summaries only when enabled with .verbose
 $MIRA_DEFAULT_STREAMING_MODE = 'delta'          # 'delta', 'line', or 'off'; delta = real-time chunk streaming
@@ -305,3 +314,4 @@ $script:InApprovedPowerShellTool = $false
 $script:AntigravityProject = $null
 $script:AntigravityWebSearchModelIds = $null
 $script:AntigravityCapabilityProbeAttempted = $false
+
