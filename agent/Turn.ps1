@@ -169,12 +169,42 @@
                 $oldTreatControlCAsInput = $null
             }
 
+            # This runspace starts with an empty session state, so the main-session
+            # gemma functions are invisible to the request script below. Capture the
+            # source of the two helpers its catch blocks call (Conversation.ps1) and
+            # inject them via $gemmaHelperDefs; without them the in-runspace error
+            # handling died with CommandNotFoundException, which masked the real API
+            # error as "HTTP/REST Error: The term '...' is not recognized".
+            $gemmaHelperDefs = (@(
+                'Resolve-GemmaRetryAfterSeconds',
+                'Test-GemmaContextOverflowError'
+            ) | ForEach-Object {
+                $helperCommand = Get-Command $_ -ErrorAction SilentlyContinue
+                if ($null -ne $helperCommand) {
+                    $helperSource = [string]$helperCommand.Definition
+                    # FunctionInfo.Definition carries only the body (no header or
+                    # closing brace) on Windows PowerShell; wrap it into a full
+                    # function declaration unless it already is one.
+                    if ($helperSource -notmatch '(?i)^\s*function\s') {
+                        $helperSource = "function $_ {$helperSource`n}"
+                    }
+                    $helperSource
+                }
+            }) -join "`r`n"
+
             $runspace = [Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
             $runspace.Open()
             $powershell = [Management.Automation.PowerShell]::Create()
             $powershell.Runspace = $runspace
             [void]$powershell.AddScript({
-                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes, $streamNvidiaChat)
+                param($u, $b, $h, $keyPool, $keyStart, $providerName, $streamResponses, $streamQueue, $streamState, $streamGoogle, $includeThoughts, $requestStats, $keyRotationErrorCodes, $streamNvidiaChat, $gemmaHelperDefs)
+
+                # Import the main-session helpers injected via $gemmaHelperDefs (see
+                # the capture above). Output is neutralized because this script's
+                # return value is the API response.
+                if (-not [string]::IsNullOrWhiteSpace($gemmaHelperDefs)) {
+                    . ([scriptblock]::Create($gemmaHelperDefs)) | Out-Null
+                }
                 $getProviderRateHeaders = {
                     param($Headers)
                     $snapshot = @{}
@@ -1334,7 +1364,7 @@
                         Start-Sleep -Seconds ([int]$delay)
                     }
                 }
-            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAIResponses).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($script:OpenAIKeyRotationErrorCodes)).AddArgument([bool]$streamNvidia)
+            }).AddArgument($url).AddArgument($utf8Bytes).AddArgument($requestHeaders).AddArgument($requestApiKeys).AddArgument($requestKeyIndex).AddArgument($requestProviderName).AddArgument([bool]$streamOpenAIResponses).AddArgument($streamQueue).AddArgument($streamState).AddArgument([bool]$streamGoogle).AddArgument([bool]$script:VerboseOutput).AddArgument($requestStats).AddArgument(@($script:OpenAIKeyRotationErrorCodes)).AddArgument([bool]$streamNvidia).AddArgument($gemmaHelperDefs)
             $asyncResult = $powershell.BeginInvoke()
 
             $cancelled = $false
