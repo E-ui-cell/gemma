@@ -574,6 +574,155 @@ function Test-GemmaContextOverflowError {
     return $false
 }
 
+$script:GemmaCompactionMarker = '[compacted work summary]'
+
+function New-GemmaDroppedWorkSummary {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Turns
+    )
+    # Deterministic trace of work that compaction removed from the history
+    # (Cline's dropped-work summary pattern): user requests, tool calls and
+    # results, and the most recent assistant statements. No LLM call is made,
+    # so recovery never depends on another successful request.
+    $userLines = [System.Collections.Generic.List[string]]::new()
+    $toolLines = [System.Collections.Generic.List[string]]::new()
+    $assistantTexts = [System.Collections.Generic.List[string]]::new()
+    foreach ($turn in @($Turns)) {
+        if ($null -eq $turn) { continue }
+        $role = [string]$turn.role
+        foreach ($part in @($turn.parts)) {
+            if ($null -eq $part) { continue }
+            if ($null -ne $part.functionCall) {
+                $argsText = ''
+                try { $argsText = ([string]($part.functionCall.args | ConvertTo-Json -Depth 10 -Compress)) } catch { $argsText = '' }
+                $argsText = ($argsText -replace '\s+', ' ').Trim()
+                if ($argsText.Length -gt 120) { $argsText = $argsText.Substring(0, 120) + '...' }
+                [void]$toolLines.Add(('call {0}({1})' -f [string]$part.functionCall.name, $argsText))
+            }
+            elseif ($null -ne $part.functionResponse) {
+                $text = ''
+                $resp = $part.functionResponse.response
+                if ($resp -is [System.Collections.IDictionary] -and $resp.Contains('result')) { $text = [string]$resp['result'] }
+                elseif ($null -ne $resp) { $text = [string]$resp }
+                $text = ($text -replace '\s+', ' ').Trim()
+                if ($text.Length -gt 160) { $text = $text.Substring(0, 160) + '...' }
+                [void]$toolLines.Add(('result {0}: {1}' -f [string]$part.functionResponse.name, $text))
+            }
+            elseif ($null -ne $part.text -and -not [string]::IsNullOrWhiteSpace([string]$part.text)) {
+                $t = ([string]$part.text -replace '\s+', ' ').Trim()
+                if ($role -eq 'model') {
+                    if ($t.Length -gt 240) { $t = $t.Substring(0, 240) + '...' }
+                    [void]$assistantTexts.Add($t)
+                }
+                else {
+                    if ($t.Length -gt 120) { $t = $t.Substring(0, 120) + '...' }
+                    [void]$userLines.Add($t)
+                }
+            }
+        }
+    }
+
+    $nl = [Environment]::NewLine
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append($script:GemmaCompactionMarker)
+    [void]$sb.Append(' Earlier turns were removed to fit the context window. This note is a trace of the compacted work, not new instructions; the files and repository hold the authoritative state.')
+    if ($userLines.Count -gt 0) {
+        [void]$sb.Append($nl + $nl + 'User requests (oldest first):')
+        foreach ($line in @($userLines | Select-Object -Last 8)) { [void]$sb.Append($nl + '- ' + $line) }
+    }
+    if ($toolLines.Count -gt 0) {
+        [void]$sb.Append($nl + $nl + 'Tool work (oldest first):')
+        foreach ($line in @($toolLines | Select-Object -Last 24)) { [void]$sb.Append($nl + '- ' + $line) }
+    }
+    # Keep only the most recent assistant statements (Cline preserves the last
+    # three) so the note stays bounded across repeated compactions.
+    $keptAssistant = @($assistantTexts | Select-Object -Last 3)
+    if ($keptAssistant.Count -gt 0) {
+        [void]$sb.Append($nl + $nl + 'Assistant conclusions (most recent):')
+        foreach ($line in $keptAssistant) { [void]$sb.Append($nl + '- ' + $line) }
+    }
+    return $sb.ToString()
+}function Complete-GemmaCompactionNote {
+    param([Parameter(Mandatory = $true)][string]$Text, [int]$MaxChars = 6000)
+    # Enforces the rolling-note invariants: the note always starts with the
+    # marker (so Limit-GemmaHistory can find and merge it next time) and stays
+    # within the character budget by keeping the newest tail.
+    $nl = [Environment]::NewLine
+    if ($MaxChars -gt 200 -and $Text.Length -gt $MaxChars) {
+        $tail = $Text.Substring($Text.Length - ($MaxChars - $script:GemmaCompactionMarker.Length - 40))
+        $Text = $script:GemmaCompactionMarker + ' ...[earlier compacted work omitted]...' + $nl + $tail
+    }
+    if (-not $Text.StartsWith($script:GemmaCompactionMarker, [StringComparison]::Ordinal)) {
+        $Text = $script:GemmaCompactionMarker + ' ' + $Text
+    }
+    return $Text
+}
+
+function ConvertTo-GemmaBoundedToolOutputs {
+    param([object]$ContentsObject)
+    # Request-time tool-output bounding (Cline's TOOL_RESULT_CHAR_LIMIT
+    # pattern): the newest tool results are sent verbatim; older ones are
+    # truncated to a small stub so long tool loops cannot eat the window.
+    # The shared history is never mutated - only the request projection.
+    $keepCount = [int]$MIRA_TOOL_OUTPUT_KEEP_COUNT
+    $keepChars = [int]$MIRA_TOOL_OUTPUT_KEEP_CHARS
+    if ($keepCount -lt 0) { $keepCount = 0 }
+    if ($keepChars -lt 200) { $keepChars = 200 }
+
+    # Count functionResponse parts in order to find the cut index.
+    $total = 0
+    foreach ($turn in @($ContentsObject)) {
+        if ($null -eq $turn) { continue }
+        foreach ($part in @($turn.parts)) {
+            if ($null -ne $part -and $null -ne $part.functionResponse) { $total++ }
+        }
+    }
+    if ($total -le $keepCount) { return $ContentsObject }
+    $cutFrom = $keepCount
+
+    $newContents = New-Object System.Collections.Generic.List[object]
+    $seen = 0
+    $changed = $false
+    foreach ($turn in @($ContentsObject)) {
+        if ($null -eq $turn) { $newContents.Add($turn); continue }
+        $parts = @($turn.parts)
+        $turnChanged = $false
+        $newParts = New-Object System.Collections.Generic.List[object]
+        foreach ($part in $parts) {
+            $isResponse = ($null -ne $part -and $null -ne $part.functionResponse)
+            $truncate = $false
+            if ($isResponse) {
+                if ($seen -lt $cutFrom) {
+                    $resp = $part.functionResponse.response
+                    $truncate = ($resp -is [System.Collections.IDictionary] -and $resp.Contains('result') -and ([string]$resp['result']).Length -gt $keepChars)
+                }
+                $seen++
+            }
+            if ($truncate) {
+                $resp = $part.functionResponse.response
+                $text = [string]$resp['result']
+                $omitted = $text.Length - $keepChars
+                $stub = $text.Substring(0, $keepChars) + ('{0}[...older tool output truncated to save context: {1} chars omitted. Re-run the tool if the full output is needed.]' -f [Environment]::NewLine, $omitted)
+                $newResp = @{}
+                foreach ($key in @($resp.Keys)) { $newResp[$key] = $resp[$key] }
+                $newResp['result'] = $stub
+                $fr = @{ name = $part.functionResponse.name; response = $newResp }
+                if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) { $fr.id = [string]$part.functionResponse.id }
+                [void]$newParts.Add(@{ functionResponse = $fr })
+                $turnChanged = $true
+                $changed = $true
+            }
+            else {
+                [void]$newParts.Add($part)
+            }
+        }
+        if ($turnChanged) { $newContents.Add(@{ role = $turn.role; parts = @($newParts.ToArray()) }) }
+        else { $newContents.Add($turn) }
+    }
+    if (-not $changed) { return $ContentsObject }
+    return @($newContents.ToArray())
+}
+
 function Limit-GemmaHistory {
     param(
         [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
@@ -593,14 +742,63 @@ function Limit-GemmaHistory {
     if ($History.Count -le 1) { return 0 }
 
     $removed = 0
+    $dropped = New-Object System.Collections.Generic.List[object]
+    $carriedNote = ''
     while ($History.Count -gt 1 -and $estimated -gt $LimitTokens) {
         $oldest = $History[0]
         $oldestTokens = Get-GemmaTurnEstimatedTokens -Turn $oldest
         if ($oldestTokens -le 0) { $oldestTokens = 1 }
+        # Carry a pre-existing rolling note forward instead of re-summarizing
+        # it as ordinary user text.
+        $isNoteTurn = $false
+        if ($null -ne $oldest -and [string]$oldest.role -eq 'user') {
+            $oldestParts = @($oldest.parts)
+            if ($oldestParts.Count -gt 0 -and $null -ne $oldestParts[0] -and $null -ne $oldestParts[0].text -and
+                ([string]$oldestParts[0].text).StartsWith($script:GemmaCompactionMarker, [StringComparison]::Ordinal)) {
+                $isNoteTurn = $true
+                $carriedNote = [string]$oldestParts[0].text
+            }
+        }
+        if (-not $isNoteTurn) { [void]$dropped.Add($oldest) }
         $History.RemoveAt(0)
         $estimated -= $oldestTokens
         $removed++
     }
+
+    if ($removed -gt 0 -and $History.Count -gt 0) {
+        # Keep the note well under the limit it is trimming toward.
+        $summaryMaxChars = [Math]::Min(6000, [Math]::Max(400, [int]($LimitTokens * 2)))
+        $nl = [Environment]::NewLine
+        $existingNote = $null
+        $first = $History[0]
+        if ($null -ne $first -and [string]$first.role -eq 'user') {
+            $firstParts = @($first.parts)
+            if ($firstParts.Count -gt 0 -and $null -ne $firstParts[0] -and $null -ne $firstParts[0].text -and
+                ([string]$firstParts[0].text).StartsWith($script:GemmaCompactionMarker, [StringComparison]::Ordinal)) {
+                $existingNote = [string]$firstParts[0].text
+            }
+        }
+        $note = New-GemmaDroppedWorkSummary -Turns @($dropped.ToArray())
+        $noteBase = $carriedNote
+        if ([string]::IsNullOrWhiteSpace($noteBase)) { $noteBase = $existingNote }
+        if (-not [string]::IsNullOrWhiteSpace($noteBase)) {
+            # Roll forward into the single existing note instead of stacking.
+            $note = ([string]$noteBase).TrimEnd() + ($nl + $nl) + $note
+        }
+        $note = Complete-GemmaCompactionNote -Text $note -MaxChars $summaryMaxChars
+        if ($null -ne $existingNote) {
+            # Replace the note part in place (the turn keeps its other parts).
+            $first.parts[0].text = $note
+        } elseif ($null -ne $first -and [string]$first.role -eq 'user') {
+            # Prepend the note to the first surviving user turn.
+            $first.parts = @(@{ text = $note }) + @($first.parts)
+        } else {
+            # First surviving turn is a model turn: insert a user note turn.
+            $History.Insert(0, @{ role = 'user'; parts = @(@{ text = $note }) })
+        }
+        $estimated = Get-GemmaHistoryEstimatedTokens -Contents $History
+    }
+
     # Routine trimming is silent: dropping the oldest turns to fit the limit is
     # normal housekeeping, not something worth interrupting the chat for. Only a
     # genuine problem (the newest turn alone is still too large) is surfaced.
@@ -608,6 +806,21 @@ function Limit-GemmaHistory {
         Write-Host ('[context] Dropped {0} oldest turn(s) but ~{1} tokens remain over the {2} token limit; the newest turn alone is too large.' -f $removed, $estimated, $LimitTokens) -ForegroundColor Yellow
     }
     return $removed
+}
+
+function Get-GemmaHistoryNoteText {
+    param([object]$History)
+    # Returns the rolling dropped-work note at the head of the history, or ''.
+    # Used to detect compaction changes when a drop that inserts a note leaves
+    # the turn count unchanged.
+    if ($null -eq $History -or @($History).Count -eq 0) { return '' }
+    $first = @($History)[0]
+    if ($null -eq $first -or [string]$first.role -ne 'user') { return '' }
+    $parts = @($first.parts)
+    if ($parts.Count -eq 0 -or $null -eq $parts[0] -or $null -eq $parts[0].text) { return '' }
+    $text = [string]$parts[0].text
+    if ($text.StartsWith($script:GemmaCompactionMarker, [StringComparison]::Ordinal)) { return $text }
+    return ''
 }
 
 function Invoke-GemmaHistoryCompaction {
@@ -620,9 +833,18 @@ function Invoke-GemmaHistoryCompaction {
     # Returns $true when the history changed.
     $limit = Get-GemmaContextTokenLimit -Provider $Provider -Model $Model
     if ($null -eq $limit) { return $false }
+    # Leave headroom below the window (Cline's target-ratio pattern) so a
+    # small estimate error does not bounce straight into a context overflow.
+    $ratio = 0.85
+    if ($null -ne $MIRA_CONTEXT_TARGET_RATIO) { try { $ratio = [double]$MIRA_CONTEXT_TARGET_RATIO } catch { $ratio = 0.85 } }
+    if ($ratio -lt 0.5 -or $ratio -gt 1.0) { $ratio = 0.85 }
+    $limit = [Math]::Max(1024, [int]([double]$limit * $ratio))
     $before = $History.Count
+    $noteBefore = Get-GemmaHistoryNoteText -History $History
     [void](Limit-GemmaHistory -History $History -LimitTokens $limit -Provider $Provider -Model $Model)
-    return ($History.Count -ne $before)
+    # The history changed if turns were dropped or the rolling note changed
+    # (a drop that inserts a note can leave the turn count unchanged).
+    return (($History.Count -ne $before) -or ((Get-GemmaHistoryNoteText -History $History) -ne $noteBefore))
 }
 
 function Get-GemmaTurnText {

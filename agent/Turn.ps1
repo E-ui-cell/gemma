@@ -41,20 +41,33 @@
         # Keep the transcript within the estimated context window before every
         # request. Oldest turns are dropped first; whole turns are removed so
         # functionCall/functionResponse pairing is never broken.
-        [void](Invoke-GemmaHistoryCompaction -History $Contents)
+        [void](Invoke-GemmaHistoryCompaction -History $Contents)
+
+        # Keep the live system prompt's <environment> block fresh (platform,
+        # date, working directory, git branch/commit/dirty) so the model works
+        # with current facts. Throttled internally; never breaks a turn.
+
+        Sync-GemmaSystemPromptEnvironment
 
         $usingOpenAI = ($script:Provider -eq 'openai')
         $usingNvidia = ($script:Provider -eq 'nvidia')
         $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
         $providerLabel = if ($script:Provider -eq 'antigravity') { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
-        if ($usingOpenAIResponses) {
-            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $Contents
+        # Request-only projection: older tool outputs are truncated so long
+        # tool loops cannot eat the context window (Cline TOOL_RESULT_CHAR_LIMIT
+        # pattern). $Contents itself keeps full fidelity.
+
+        $requestContents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents))
+
+        if ($usingOpenAIResponses) {
+
+            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $requestContents
         } elseif ($usingOpenAI) {
-            $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
+            $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents
         } elseif ($usingNvidia) {
-            $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $Contents
+            $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents
         } else {
-            $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $Contents -CurrentTurnStart $turnStartCount
+            $payloadObj = Build-GeminiPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount
         }
         $streamMode = [string]$script:StreamingMode
         $streamOpenAIResponses = ($usingOpenAIResponses -and $streamMode -ne 'off')
