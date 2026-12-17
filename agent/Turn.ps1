@@ -1034,24 +1034,46 @@
                                 # support (400). Degrade: strip reasoning_effort / chat_template_kwargs
                                 # from the payload and retry once before giving up.
                                 $reasoningRejected = ($status -eq 400) -and (($detail -match 'reasoning_effort') -or ($detail -match 'chat_template_kwargs') -or ($detail -match 'enable_thinking'))
-                                if ($reasoningRejected -and -not $requestStats.NvidiaReasoningStripped) {
-                                    $requestStats.NvidiaReasoningStripped = $true
+                                if ($reasoningRejected -and -not $requestStats.NvidiaReasoningStripped) {
+                                    # ConvertFrom-Json must receive the decoded string: piping the raw
+                                    # byte[] silently "parses" the array metadata (Count/Length/...) and
+                                    # would replace the retry body with garbage. Only retry when the
+                                    # strip actually changed the payload; otherwise fall through to the
+                                    # normal handling below (no infinite 400 loop).
+                                    $stripped = $null
                                     try {
-                                        $stripped = $b | ConvertFrom-Json
-                                        if ($stripped.PSObject.Properties['reasoning_effort']) { $stripped.PSObject.Properties.Remove('reasoning_effort') }
-                                        if ($stripped.PSObject.Properties['chat_template_kwargs']) { $stripped.PSObject.Properties.Remove('chat_template_kwargs') }
-                                        $json = $stripped | ConvertTo-Json -Depth 40
-                                        $b = [System.Text.Encoding]::UTF8.GetBytes($json)
-                                    } catch { $requestStats.NvidiaReasoningStripped = $false }
-                                    Write-Host "[nvidia] endpoint rejected reasoning controls (HTTP 400); retrying without reasoning_effort/chat_template_kwargs." -ForegroundColor Yellow
-                                    $attempt--
-                                    continue
+                                        $stripped = [System.Text.Encoding]::UTF8.GetString($b) | ConvertFrom-Json
+                                    } catch { $stripped = $null }
+                                    $didStrip = $false
+                                    if ($null -ne $stripped) {
+                                        if ($stripped.PSObject.Properties['reasoning_effort']) { $stripped.PSObject.Properties.Remove('reasoning_effort'); $didStrip = $true }
+                                        if ($stripped.PSObject.Properties['chat_template_kwargs']) { $stripped.PSObject.Properties.Remove('chat_template_kwargs'); $didStrip = $true }
+                                        if ($didStrip) {
+                                            try {
+                                                $json = $stripped | ConvertTo-Json -Depth 40
+                                                $b = [System.Text.Encoding]::UTF8.GetBytes($json)
+                                                $requestStats.NvidiaReasoningStripped = $true
+                                            } catch { $requestStats.NvidiaReasoningStripped = $false; $didStrip = $false }
+                                        }
+                                    }
+                                    if ($didStrip) {
+                                        Write-Host "[nvidia] endpoint rejected reasoning controls (HTTP 400); retrying without reasoning_effort/chat_template_kwargs." -ForegroundColor Yellow
+                                        $attempt--
+                                        continue
+                                    }
                                 }
                                 if (Test-GemmaContextOverflowError -ErrorRecord $_ -Status $status) {
                                     $requestStats.ContextOverflow = $true
                                 }
                                 $transient = ($status -in @(408,409,429,500,502,503,504)) -or ([string]$_.Exception.Message -match '(?i)timeout|connection reset|connection closed|name resolution|unexpected end|unexpected eof|stream ended')
-                                $keyFailure = ($status -in @(401,403)) -or
+                                # NVIDIA's bare 429 body ({"status":429,"title":"Too Many
+                                # Requests"}) carries no structured error code, so a rate-limited
+                                # request used to retry the same key until it gave up. Rotate the
+                                # pool on any 429 without a usable Retry-After; with Retry-After
+                                # present, the sleep + same-key retry below is the right move.
+                                $keyFailure = ($status -in @(401,403)) -or
+
+                                    ($status -eq 429 -and $retryAfter -le 0) -or
                                     ($errorCode -in @('invalid_api_key','incorrect_api_key','authentication_error','insufficient_permissions','permission_denied','rate_limit_exceeded','insufficient_quota'))
                                 $shouldRotateKey = ($keyFailure -and ($keyOffset + 1) -lt $keyPool.Count)
                                 if ($shouldRotateKey) { break }
@@ -1673,7 +1695,23 @@
                     # surfaced instead of an opaque "EndInvoke with 1 argument(s)".
                     $fallbackStatus = 0
                     $fallbackBody = ''
-                    $fallbackMessage = [string]$responseException.Message
+                    $fallbackMessage = [string]$responseException.Message
+
+                    # The async host wraps script throws in "Exception calling
+                    # EndInvoke with 1 argument(s)". When that wrapper is present,
+                    # prefer the deepest (real) message so the user sees the
+                    # provider error instead of the wrapper.
+                    if ($fallbackMessage -match '(?i)EndInvoke') {
+
+                        try {
+
+                            $baseMessage = [string]$responseException.GetBaseException().Message
+
+                            if (-not [string]::IsNullOrWhiteSpace($baseMessage)) { $fallbackMessage = $baseMessage }
+
+                        } catch {}
+
+                    }
                     foreach ($re in $runspaceErrors) {
                         $rc = $re.Exception
                         while ($null -ne $rc) {
