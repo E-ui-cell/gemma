@@ -128,7 +128,8 @@ When the working directory is a git repository and you completed file changes fo
 $MIRA_DEFAULT_SAFETY_THRESHOLD = 'BLOCK_NONE'
 
 # Limits and console behavior
-$MIRA_MAX_TOOL_ROUNDS = 3200
+$MIRA_MAX_TOOL_ROUNDS = 400                        # hard backstop; the step allowance below normally ends long turns first
+$MIRA_AGENT_MAX_STEPS = 0                          # opencode agent.info.steps parity; 0/null = unlimited
 $MIRA_COMMAND_TIMEOUT_SECONDS = 300             # 0 disables the foreground command timeout
 $MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 99990000
 $MIRA_MAX_COMMAND_OUTPUT_CHARS = 990000

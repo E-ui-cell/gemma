@@ -1,4 +1,4 @@
-# GEMMA TUI THEME
+﻿# GEMMA TUI THEME
 # OpenCode-inspired terminal presentation: wordmark, framed input, compact
 # status footer, slash-command help. Windows PowerShell 5.1 compatible.
 # This file only changes presentation; it does not alter agent behavior.
@@ -17,7 +17,7 @@ $script:GemmaTheme = @{
 
 # The opencode-style input gutter. Kept as a character code so the file stays
 # readable in editors that do not treat source files as UTF-8.
-$script:GemmaPromptText = ([string][char]0x2503) + ' '
+$script:GemmaPromptText = '> '
 $script:GemmaPromptPlaceholder = 'Ask anything...   / commands   ! shell'
 $script:GemmaSkipNextStatus = $false
 
