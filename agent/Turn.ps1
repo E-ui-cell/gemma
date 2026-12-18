@@ -122,15 +122,15 @@
 
         if ($usingOpenAIResponses) {
 
-            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $requestContents
+            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount
 
         } elseif ($usingOpenAI) {
 
-            $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents
+            $payloadObj = Build-GemmaOpenAIChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount
 
         } elseif ($usingNvidia) {
 
-            $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents
+            $payloadObj = Build-GemmaNvidiaChatPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount
 
         } else {
 
@@ -3123,7 +3123,7 @@
 
                 $contextOverflowRetriesUsed++
 
-                $imgDropped = Remove-GemmaConsumedImages -History $Contents -FromIndex 0
+                $imgDropped = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
 
                 $dropped = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
 
@@ -3239,7 +3239,7 @@
 
                         if ($failureStatus -eq 400 -and $failureBody -match '(?i)(token|context).{0,80}(exceed|limit|length|overflow)|too many tokens|too large|exceeds the maximum|request too large') {
 
-                            $imgDropped2 = Remove-GemmaConsumedImages -History $Contents -FromIndex 0
+                            $imgDropped2 = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
 
                             $dropped2 = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
 
@@ -3405,7 +3405,7 @@
 
                         if ($fallbackStatus -eq 400 -and $fallbackBody -match '(?i)(token|context).{0,80}(exceed|limit|length|overflow)|too many tokens|too large') {
 
-                            $healImg = Remove-GemmaConsumedImages -History $Contents -FromIndex 0
+                            $healImg = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
 
                             $healPrune = Invoke-GemmaHistoryCompaction -History $Contents
 

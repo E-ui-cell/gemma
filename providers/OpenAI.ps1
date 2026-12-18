@@ -97,7 +97,10 @@ function ConvertTo-GemmaOpenAITools {
 }
 
 function Build-GemmaOpenAIChatPayload {
-    param([object]$SystemInstruction,[System.Collections.IList]$Contents)
+    param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
+    # Request-time image bounding: only current-turn images stay inline; older
+    # turns become text stubs in the request copy (Gemini path already does this).
+    $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
     $payload = [ordered]@{
         model = [string]$script:MODEL
         messages = (ConvertTo-GemmaOpenAIMessages -SystemInstruction $SystemInstruction -Contents $Contents)
@@ -255,7 +258,9 @@ function ConvertTo-GemmaOpenAIResponsesInput {
 }
 
 function Build-GemmaOpenAIResponsesPayload {
-    param([object]$SystemInstruction,[System.Collections.IList]$Contents)
+    param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
+    # Request-time image bounding (see Build-GemmaOpenAIChatPayload).
+    $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 
     $instructions = ''
     if ($null -ne $SystemInstruction -and $null -ne $SystemInstruction.parts) {

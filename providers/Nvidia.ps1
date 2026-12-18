@@ -228,7 +228,10 @@ function ConvertTo-GemmaNvidiaTools {
 }
 
 function Build-GemmaNvidiaChatPayload {
-    param([object]$SystemInstruction,[System.Collections.IList]$Contents)
+    param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
+    # Request-time image bounding: only current-turn images stay inline; older
+    # turns become text stubs in the request copy (Gemini path already does this).
+    $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 
     $payload = [ordered]@{
         model = [string]$script:MODEL
