@@ -1127,9 +1127,9 @@
                                     if ($parseState.HasThoughts) {
                                         # Robust fallback: treat thought-only response as valid response text.
                                         $parseState.HasResponseText = $true
-                                    }
-
+                                    } else {
                                     throw 'Google streaming response finished without response text or function calls.'
+                                    }
 
                                 }
 
@@ -1353,15 +1353,13 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 }
 
-                                if ($status -eq 403) { throw $lastFailure }
-
-
-
                                 if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
 
                                     $requestStats.ContextOverflow = $true
 
                                 }
+
+                                if ($status -eq 403) { throw $lastFailure }
 
 
 
@@ -2651,15 +2649,13 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 }
 
-                                if ($status -eq 403) { throw $lastFailure }
-
-
-
                                 if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
 
                                     $requestStats.ContextOverflow = $true
 
                                 }
+
+                                if ($status -eq 403) { throw $lastFailure }
 
 
 
