@@ -173,7 +173,14 @@
 
             # explicitly requested; without it the statusline token counters stay 0.
 
-            $payloadObj.stream_options = @{ include_usage = $true }
+            # The Responses API does not support stream_options (only
+
+            # include_obfuscation); sending it yields a 400 Unknown parameter.
+
+            # Only the OpenAI-compatible chat/completions servers (NVIDIA NIM)
+
+            # accept the usage chunk flag.
+            if (-not $usingOpenAIResponses) { $payloadObj.stream_options = @{ include_usage = $true } }
 
         }
 
