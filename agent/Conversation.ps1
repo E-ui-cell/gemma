@@ -647,7 +647,8 @@ function ConvertTo-GemmaBoundedToolOutputs {
         }
     }
     if ($total -le $keepCount) { return $ContentsObject }
-    $cutFrom = $keepCount
+    # Keep the NEWEST $keepCount responses verbatim; truncate everything older.
+    $cutFrom = $total - $keepCount
 
     $newContents = New-Object System.Collections.Generic.List[object]
     $seen = 0
@@ -660,21 +661,29 @@ function ConvertTo-GemmaBoundedToolOutputs {
         foreach ($part in $parts) {
             $isResponse = ($null -ne $part -and $null -ne $part.functionResponse)
             $truncate = $false
+            $longField = $null
             if ($isResponse) {
                 if ($seen -lt $cutFrom) {
                     $resp = $part.functionResponse.response
-                    $truncate = ($resp -is [System.Collections.IDictionary] -and $resp.Contains('result') -and ([string]$resp['result']).Length -gt $keepChars)
+                    if ($resp -is [System.Collections.IDictionary]) {
+                        foreach ($key in @('output','result','error','research','chunk')) {
+                            if ($resp.Contains($key)) {
+                                $val = [string]$resp[$key]
+                                if ($val.Length -gt $keepChars) { $truncate = $true; $longField = $key; break }
+                            }
+                        }
+                    }
                 }
                 $seen++
             }
             if ($truncate) {
                 $resp = $part.functionResponse.response
-                $text = [string]$resp['result']
+                $text = [string]$resp[$longField]
                 $omitted = $text.Length - $keepChars
                 $stub = $text.Substring(0, $keepChars) + ('{0}[...older tool output truncated to save context: {1} chars omitted. Re-run the tool if the full output is needed.]' -f [Environment]::NewLine, $omitted)
                 $newResp = @{}
                 foreach ($key in @($resp.Keys)) { $newResp[$key] = $resp[$key] }
-                $newResp['result'] = $stub
+                $newResp[$longField] = $stub
                 $fr = @{ name = $part.functionResponse.name; response = $newResp }
                 if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) { $fr.id = [string]$part.functionResponse.id }
                 [void]$newParts.Add(@{ functionResponse = $fr })
