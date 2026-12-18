@@ -1283,6 +1283,20 @@
 
                                 $requestStats.ErrorMessage = $diagnosticMessage
 
+# Preserve the raw error body so the outer handler can display and
+
+# classify it; the response stream is disposed here and cannot be
+
+# re-read after the runspace ends.
+
+if ([string]::IsNullOrWhiteSpace($requestStats.ErrorBody)) { $requestStats.ErrorBody = $errorBody }
+
+if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-GemmaContextOverflowError -ErrorText ("HTTP "+$status+" "+$errorBody))) {
+
+    $requestStats.ContextOverflow = $true
+
+}
+
                                 $lastFailure = if ($status -gt 0) {
 
                                     "HTTP $status $errorReason $diagnosticMessage"
@@ -1447,13 +1461,13 @@
 
                                 }
 
-                                if ($status -eq 403) { throw $lastFailure }
-
                                 if (Test-GemmaContextOverflowError -ErrorRecord $failure -Status $status) {
 
                                     $requestStats.ContextOverflow = $true
 
                                 }
+
+                                if ($status -eq 403) { throw $lastFailure }
 
                                 if ($status -eq 429 -and $reason -match '(?i)BILLING_DISABLED|QUOTA_EXCEEDED|RESOURCE_EXHAUSTED') {
 
@@ -3197,7 +3211,13 @@
 
                         $failureStatus = 0
 
-                        $failureBody = ''
+# The worker already read and disposed the response stream inside
+
+# the runspace; prefer the body it captured over re-reading the
+
+# disposed response object here.
+
+                        $failureBody = [string]$requestStats.ErrorBody
 
                         try {
 
@@ -3218,6 +3238,14 @@
                             }
 
                         } catch {}
+
+                        if ([string]::IsNullOrWhiteSpace($failureBody)) { $failureBody = [string]$requestStats.ErrorBody }
+
+                        if ($failureStatus -gt 0 -and -not [string]::IsNullOrWhiteSpace($failureBody) -and (Test-GemmaContextOverflowError -ErrorText ("HTTP "+$failureStatus+" "+$failureBody))) {
+
+                            $requestStats.ContextOverflow = $true
+
+                        }
 
                         $requestProviderLabel = if ($usingAntigravityOAuth) { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
 

@@ -532,11 +532,13 @@ function Get-GemmaHistoryEstimatedTokens {
 }
 
 function Test-GemmaContextOverflowError {
-    param($ErrorRecord, [int]$Status = 0)
+    param($ErrorRecord, [int]$Status = 0, [string]$ErrorText = $null)
     # Detects provider "context window exceeded" failures so the caller can
     # trim history and retry instead of leaving the session permanently stuck.
     $text = ''
-    if ($null -ne $ErrorRecord) { $text = [string]$ErrorRecord.Exception.Message }
+    if (-not [string]::IsNullOrWhiteSpace($ErrorText)) { $text = [string]$ErrorText }
+
+    if ([string]::IsNullOrWhiteSpace($text) -and $null -ne $ErrorRecord) { $text = [string]$ErrorRecord.Exception.Message }
     if ([string]::IsNullOrWhiteSpace($text)) { return $false }
     if ($text -match '(?i)context_length_exceeded|request_too_large|maximum context length|context length exceeded|context window|reduce the length|prompt is too long|too many tokens|token limit|exceeds the model|input tokens.*exceed') { return $true }
     if ($Status -eq 400 -and $text -match '(?i)tokens') { return $true }
