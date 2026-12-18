@@ -1,4 +1,4 @@
-﻿function Invoke-GemmaScreenshotTool {
+function Invoke-GemmaScreenshotTool {
     param([int]$Width = 0, [int]$Height = 0, [int]$X = 0, [int]$Y = 0)
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
@@ -11,39 +11,15 @@
         $gfx.CopyFromScreen($capX, $capY, 0, 0, $bmp.Size)
         $gfx.Dispose()
         $outW = $bmp.Width; $outH = $bmp.Height
-        $longEdge = [Math]::Max($outW, $outH)
-        if ($longEdge -gt $MIRA_MEDIA_MAX_EDGE_PX) {
-            $scale = [double]$MIRA_MEDIA_MAX_EDGE_PX / $longEdge
-            $nw = [Math]::Max(1,[int]($outW * $scale))
-            $nh = [Math]::Max(1,[int]($outH * $scale))
-            $outBmp = New-Object System.Drawing.Bitmap($nw, $nh)
-            $gfx2 = [System.Drawing.Graphics]::FromImage($outBmp)
-            $gfx2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-            $gfx2.DrawImage($bmp, 0, 0, $nw, $nh)
-            $gfx2.Dispose(); $bmp.Dispose()
-            $bmp = $outBmp; $outW = $nw; $outH = $nh
-        }
-        # Encode as JPEG (moderate quality): screenshots compress ~10x smaller
-        # than PNG with no visible difference to the model.
-        $origBytes = $null
-        try {
-            $pngMs = New-Object System.IO.MemoryStream
-            $bmp.Save($pngMs, [System.Drawing.Imaging.ImageFormat]::Png)
-            $origBytes = $pngMs.ToArray()
-            $pngMs.Dispose()
-        } catch { }
-        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-        if ($null -eq $codec) { throw 'no JPEG codec available' }
-        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$MIRA_MEDIA_JPEG_QUALITY)
+
+        # Encode as PNG (lossless, best for screenshots). No re-encoding.
         $ms = New-Object System.IO.MemoryStream
-        $bmp.Save($ms, $codec, $encParams)
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
         $bmp.Dispose()
         $bytes = $ms.ToArray(); $ms.Dispose()
         $base64 = [Convert]::ToBase64String($bytes)
-        $origLabel = if ($null -ne $origBytes) { " ($($origBytes.Length) -> $($bytes.Length) bytes)" } else { " ($($bytes.Length) bytes)" }
-        Write-Host "`n[Screen capture: ${outW}x${outH}$origLabel, inline only]" -ForegroundColor DarkYellow
-        return @{ image = @{ mime_type = 'image/jpeg'; data = $base64 }; bytes = $bytes.Length; width = $outW; height = $outH }
+        Write-Host "`n[Screen capture: ${outW}x${outH} ($($bytes.Length) bytes), inline only]" -ForegroundColor DarkYellow
+        return @{ image = @{ mime_type = 'image/png'; data = $base64 }; bytes = $bytes.Length; width = $outW; height = $outH }
     } catch {
         return @{ error = "Screen capture failed: $($_.Exception.Message)" }
     }

@@ -1,4 +1,4 @@
-﻿function Get-GemmaEffortResolution {
+function Get-GemmaEffortResolution {
     param(
         [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL,
@@ -303,41 +303,10 @@ function New-GemmaMediaStubText {
     return "[Image: $Label, $sizeKb KB. $Note It is not re-sent inline to save context. Ask the user to attach it again or re-run the capture tool if you need to see it once more.]"
 }
 function ConvertTo-GemmaInlineImagePart {
-    # Downscale an in-memory image to the media edge budget and re-encode it as
-    # JPEG so inline payloads stay small. Nothing is written to disk. Returns
-    # $null on failure (caller falls back to the original bytes).
+    # Pass-through: keeps the original bytes and format. No re-encoding.
     param([byte[]]$Bytes, [string]$MimeType = 'image/png')
-    try {
-        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
-        $ms = New-Object System.IO.MemoryStream(,$Bytes)
-        $bmp = [System.Drawing.Bitmap]::FromStream($ms)
-        $ms.Dispose()
-        $longEdge = [Math]::Max($bmp.Width, $bmp.Height)
-        if ($longEdge -gt $MIRA_MEDIA_MAX_EDGE_PX) {
-            $scale = [double]$MIRA_MEDIA_MAX_EDGE_PX / $longEdge
-            $nw = [Math]::Max(1,[int]($bmp.Width * $scale))
-            $nh = [Math]::Max(1,[int]($bmp.Height * $scale))
-            $outBmp = New-Object System.Drawing.Bitmap($nw, $nh)
-            $gfx = [System.Drawing.Graphics]::FromImage($outBmp)
-            $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-            $gfx.DrawImage($bmp, 0, 0, $nw, $nh)
-            $gfx.Dispose(); $bmp.Dispose()
-            $bmp = $outBmp
-        }
-        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-        if ($null -eq $codec) { $bmp.Dispose(); return $null }
-        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$MIRA_MEDIA_JPEG_QUALITY)
-        $outMs = New-Object System.IO.MemoryStream
-        $bmp.Save($outMs, $codec, $encParams)
-        $bmp.Dispose()
-        $outMs.Dispose()
-        $jpegBytes = $outMs.ToArray()
-        $base64 = [Convert]::ToBase64String($jpegBytes)
-        return @{ inline_data = @{ mime_type = 'image/jpeg'; data = $base64 } }
-    } catch {
-        return $null
-    }
+    $base64 = [Convert]::ToBase64String($Bytes)
+    return @{ inline_data = @{ mime_type = $MimeType; data = $base64 } }
 }
 function Remove-GemmaConsumedImages {
     # Once a turn's final answer is produced, the model has already seen every
