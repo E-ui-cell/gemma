@@ -258,7 +258,7 @@ function ConvertTo-GemmaOpenAIResponsesInput {
 }
 
 function Build-GemmaOpenAIResponsesPayload {
-    param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
+    param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0, [switch]$NoTools)
     # Request-time image bounding (see Build-GemmaOpenAIChatPayload).
     $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 
@@ -282,7 +282,7 @@ function Build-GemmaOpenAIResponsesPayload {
     }
     if (-not [string]::IsNullOrWhiteSpace($instructions)) { $payload.instructions = $instructions }
 
-    $tools = @(ConvertTo-GemmaOpenAITools -GeminiTools $GeminiTools)
+    $tools = @(if ($NoTools) { @() } else { ConvertTo-GemmaOpenAITools -GeminiTools $GeminiTools })
     $responsesTools = New-Object System.Collections.Generic.List[object]
     foreach ($tool in $tools) {
         [void]$responsesTools.Add(@{
@@ -297,7 +297,7 @@ function Build-GemmaOpenAIResponsesPayload {
     # Luna supports OpenAI-hosted web search directly through the Responses API.
     # This is independent of Gemini's Antigravity-backed web_search function.
     # Keep all tools disabled in command-generation mode.
-    if (-not $script:CommandMode) {
+    if (-not $script:CommandMode -and -not $NoTools) {
         [void]$responsesTools.Add(@{
             type = 'web_search'
             search_context_size = 'medium'

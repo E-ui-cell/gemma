@@ -117,12 +117,27 @@
         # $Contents keeps full fidelity.
 
         if ($lastStep) {
-            $requestContents = @(@($requestContents) + @(pscustomobject@{ role = 'user'; parts = @(@{ text = $lastStepPrompt }) }))
+            # Last allowed step: tools are disabled for this request so the
+            # model must produce a final answer. Nulling $GeminiTools also
+            # disables them in the payload builders; the Responses builder needs
+            # the explicit flag because it hardcodes web_search.
+            $GeminiTools = $null
+            $GeminiToolConfig = $null
+            $lastStepNoTools = $true
+            $lastTurn = @($requestContents)[-1]
+            if ([string]$lastTurn.role -eq 'model' -and @($lastTurn.parts | Where-Object { $null -ne $_.functionCall }).Count -gt 0) {
+                # Never append a second user turn right after a functionResponse;
+                # the transcript would become role-invalid.
+            } else {
+                $requestContents = @(@($requestContents) + @(pscustomobject@{ role = 'user'; parts = @(@{ text = $lastStepPrompt }) }))
+            }
+        } else {
+            $lastStepNoTools = $false
         }
 
         if ($usingOpenAIResponses) {
 
-            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount
+            $payloadObj = Build-GemmaOpenAIResponsesPayload -SystemInstruction $SystemInstruction -Contents $requestContents -CurrentTurnStart $turnStartCount -NoTools:$lastStepNoTools
 
         } elseif ($usingOpenAI) {
 
@@ -3904,9 +3919,23 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
 
 
-                # Send the same turn context back to Gemini for the final answer.
+                if ($lastStep) {
 
-                continue
+                    # Tools were disabled for this request, yet the model still
+
+                    # emitted function calls. Looping back would hit the same
+
+                    # wall forever, so terminate the turn after recording them.
+
+                    $toolLoop = $false
+
+                } else {
+
+                    # Send the same turn context back to Gemini for the final answer.
+
+                    continue
+
+                }
 
             }
 
