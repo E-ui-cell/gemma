@@ -1915,6 +1915,20 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 }
 
+                                # Accept the stream end only when the server signalled
+
+                                # completion: an explicit [DONE] sentinel or a finish_reason.
+
+                                # A truncated stream must surface as an error instead of being
+
+                                # committed as a complete answer.
+
+                                if (-not $done -and [string]::IsNullOrWhiteSpace([string]$script:_nvidiaFinishReason)) {
+
+                                    throw 'NVIDIA SSE stream ended without [DONE] or finish_reason; the response may be truncated.'
+
+                                }
+
 
 
                                 $toolCallsOut = @()
@@ -1993,7 +2007,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                     $retryAfter = 0
 
-                                    if ([double]::TryParse($retryAfterHeader, [ref]$retryAfter)) { $retryAfter = [int][Math]::Ceiling($retryAfter) }
+                                    try { $retryAfter = Resolve-GemmaRetryAfterSeconds ([string]$retryAfterHeader) } catch {}
 
                                     try {
 
@@ -2090,7 +2104,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                                         }
                                     }
                                     if ($didStrip) {
-                                        Write-Host "[nvidia] endpoint rejected reasoning controls (HTTP 400); retrying without reasoning_effort/chat_template_kwargs." -ForegroundColor Yellow
+                                        # Write-Host output is discarded inside the hostless runspace;
+                                        # record the diagnostic through the shared stats hashtable.
+                                        $requestStats.ErrorMessage = "[nvidia] endpoint rejected reasoning controls (HTTP 400); retrying without reasoning_effort/chat_template_kwargs."
                                         $attempt--
                                         continue
                                     }
