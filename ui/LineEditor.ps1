@@ -989,7 +989,7 @@ function Read-GemLineConsole {
 
             if ($b -match '^\.[^\s]*$') {
                 $found = @($script:GemCommands | Where-Object { $_.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) })
-                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession','.cd','/cd')
+                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession','.cd')
                 foreach ($item in $found) {
                     $completion = [string]$item
                     if ($argumentCommands -contains $completion) { $completion += ' ' }
@@ -1046,7 +1046,7 @@ function Read-GemLineConsole {
                     $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
                 }
             }
-            elseif ($b -match '^(\.(?:cd)|/(?:cd))(\s+)(.*)$') {
+            elseif ($b -match '^(\.cd)(\s+)(.*)$') {
                 $head = $matches[1] + $matches[2]
                 $typedPath = $matches[3]
                 foreach ($item in @(Get-GemFiles $typedPath)) {

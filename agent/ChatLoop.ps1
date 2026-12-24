@@ -64,11 +64,11 @@ while ($true) {
         continue
     }
 
-    if ($trimmedInput -eq ".cd" -or $trimmedInput -eq "/cd") {
+    if ($trimmedInput -eq ".cd") {
         Write-Host ("`n[Current directory: " + (Get-Location).Path + "]") -ForegroundColor Cyan
         continue
     }
-    if ($trimmedInput -match '^(?:\.cd|/cd)\s+(.+)$') {
+    if ($trimmedInput -match '^\.cd\s+(.+)$') {
         $targetPath = $Matches[1].Trim()
         if (($targetPath.StartsWith('"') -and $targetPath.EndsWith('"')) -or ($targetPath.StartsWith("'") -and $targetPath.EndsWith("'"))) {
             if ($targetPath.Length -ge 2) { $targetPath = $targetPath.Substring(1, $targetPath.Length - 2) }
