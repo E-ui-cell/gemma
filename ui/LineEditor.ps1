@@ -1,3 +1,9 @@
+﻿function Get-GemmaPromptTextSafeSafe {
+    if (Get-Command Get-GemmaPromptTextSafe -ErrorAction SilentlyContinue) {
+        return Get-GemmaPromptTextSafe
+    }
+    return '> '
+}
 function Get-GemCommands([string]$p) {
     @(
         Get-Command -CommandType Cmdlet,Function,Alias,Filter,ExternalScript,Application `
@@ -983,7 +989,7 @@ function Read-GemLineConsole {
 
             if ($b -match '^\.[^\s]*$') {
                 $found = @($script:GemCommands | Where-Object { $_.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) })
-                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession')
+                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession','.cd','/cd')
                 foreach ($item in $found) {
                     $completion = [string]$item
                     if ($argumentCommands -contains $completion) { $completion += ' ' }
@@ -1026,6 +1032,21 @@ function Read-GemLineConsole {
                 }
             }
             elseif ($b -match '^(\.(?:file|text|exportsession|loadsession))(\s+)(.*)$') {
+                $head = $matches[1] + $matches[2]
+                $typedPath = $matches[3]
+                foreach ($item in @(Get-GemFiles $typedPath)) {
+                    $clean = $typedPath.Trim('"').Trim("'")
+                    $dir = [IO.Path]::GetDirectoryName($clean)
+                    if ([string]::IsNullOrEmpty($clean) -or [string]::IsNullOrEmpty($dir)) { $path = $item.Name }
+                    elseif ($dir.EndsWith('\') -or $dir.EndsWith('/')) { $path = $dir + $item.Name }
+                    else { $path = $dir + '\' + $item.Name }
+                    if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
+                    if ($item.PSIsContainer) { $path += '\' }
+                    $candidateBuffers += ($head + $path)
+                    $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
+                }
+            }
+            elseif ($b -match '^(\.(?:cd)|/(?:cd))(\s+)(.*)$') {
                 $head = $matches[1] + $matches[2]
                 $typedPath = $matches[3]
                 foreach ($item in @(Get-GemFiles $typedPath)) {

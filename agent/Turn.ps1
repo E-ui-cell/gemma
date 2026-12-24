@@ -187,7 +187,7 @@
             $streamQueue = $null
             $streamState = $null
             if ($streamingActive) {
-                $streamQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+                $streamQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
                 $streamState = [hashtable]::Synchronized(@{
                     TextStarted = $false
                     Request = $null
@@ -320,7 +320,7 @@
                         if (-not [string]::IsNullOrEmpty($Value)) {
                             $retryState.Text += $Value
                             $streamState.TextStarted = $true
-                            $streamQueue.Enqueue($Value)
+                            $streamQueue.Enqueue([pscustomobject]@{ Text = $Value; IsThought = [bool]$IsThought })
                             if (-not $IsThought) {
                                 $streamState.AttemptAnswerText += $Value
                             }
@@ -487,6 +487,9 @@
                                 if ($isThought -and -not $ParseState.LastPartWasThought) {
                                     & $EmitText '[Thought summary]' $CurrentAttempt $true
                                     & $EmitText ([string][char]10) $CurrentAttempt $true
+                                }
+                                if (-not $isThought -and $ParseState.LastPartWasThought) {
+                                    & $EmitText ([string][char]10) $CurrentAttempt $false
                                 }
                                 & $EmitText ([string]$incomingPart.text) $CurrentAttempt $isThought
                             }
@@ -951,7 +954,7 @@
                         if (-not [string]::IsNullOrEmpty($Value)) {
                             $groqReplayState.Text += $Value
                             $streamState.TextStarted = $true
-                            $streamQueue.Enqueue($Value)
+                            $streamQueue.Enqueue([pscustomobject]@{ Text = $Value; IsThought = $false })
                         }
                     }
 
@@ -1272,7 +1275,7 @@
                         if (-not [string]::IsNullOrEmpty($Value)) {
                             $openAIReplayState.Text += $Value
                             $streamState.TextStarted = $true
-                            $streamQueue.Enqueue($Value)
+                            $streamQueue.Enqueue([pscustomobject]@{ Text = $Value; IsThought = $false })
                         }
                     }
                     for ($keyOffset = 0; $keyOffset -lt $keyPool.Count; $keyOffset++) {
@@ -1580,7 +1583,11 @@
                 [Console]::Out.Flush()
             }
             $writeStreamChunk = {
-                param([string]$Chunk)
+                param($Item)
+                $Chunk = if ($Item -is [psobject] -or $Item -is [hashtable]) { [string]$Item.Text } else { [string]$Item }
+                $isThoughtChunk = if ($Item -is [psobject] -or $Item -is [hashtable]) { [bool]$Item.IsThought } else { $false }
+                $fgColor = if ($isThoughtChunk) { 'DarkGray' } else { 'Cyan' }
+
                 if ([string]::IsNullOrEmpty($Chunk)) { return }
                 $Chunk = $Chunk.Replace(([string][char]9),'    ')
                 $streamDisplayState.OutputText += $Chunk
@@ -1593,7 +1600,7 @@
                         [Console]::Out.Write($Chunk)
                         [Console]::Out.Flush()
                     } else {
-                        Write-Host $Chunk -NoNewline -ForegroundColor Cyan
+                        Write-Host $Chunk -NoNewline -ForegroundColor $fgColor
                     }
                     $streamDisplayState.LastChar = $Chunk[$Chunk.Length - 1]
                     return
@@ -1611,7 +1618,7 @@
                         [Console]::Out.Write($completeLine)
                         [Console]::Out.Flush()
                     } else {
-                        Write-Host $completeLine.TrimEnd([char]13,[char]10) -ForegroundColor Cyan
+                        Write-Host $completeLine.TrimEnd([char]13,[char]10) -ForegroundColor $fgColor
                     }
                     $streamDisplayState.LastChar = [char]10
                 }

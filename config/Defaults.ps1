@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # ==============================================================================
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # Keep Windows PowerShell 5.1's existing console behavior. PowerShell 7 can
@@ -167,7 +167,16 @@ $MIRA_MAX_HISTORY = 500
 $MIRA_POWERSHELL_OUTPUT_WIDTH = 240
 $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
-try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
+function Update-GemmaWindowTitle {
+    $cwd = (Get-Location).Path
+    $homeDir = [Environment]::GetFolderPath('UserProfile')
+    if (-not [string]::IsNullOrEmpty($homeDir) -and $cwd.StartsWith($homeDir, [StringComparison]::OrdinalIgnoreCase)) {
+        $cwd = '~' + $cwd.Substring($homeDir.Length)
+    }
+    $title = "GEMMA  $cwd"
+    try { $Host.UI.RawUI.WindowTitle = $title } catch {}
+}
+Update-GemmaWindowTitle
 
 # API KEY ROTATION вЂ” explicit candidates only. No environment-variable discovery.
 # Each entry is one account/key candidate; order is the rotation order.

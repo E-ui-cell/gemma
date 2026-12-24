@@ -33,6 +33,60 @@ while ($true) {
         Write-Host "History reset.`n" -ForegroundColor Yellow
         continue
     }
+    if ($trimmedInput -eq ".resume" -or $trimmedInput -eq "/resume") {
+        if (-not (Test-GemmaSessionCheckpoint)) {
+            Write-Host "`n[No checkpoint found - nothing to resume.]" -ForegroundColor Yellow
+            continue
+        }
+        $ckpt = Read-GemmaSessionCheckpoint
+        if ($null -eq $ckpt -or @($ckpt.Contents).Count -eq 0) {
+            Write-Host "`n[Checkpoint is empty or unreadable - nothing to resume.]" -ForegroundColor Yellow
+            continue
+        }
+        $restored = @(
+            foreach ($turn in @($ckpt.Contents)) {
+                if ($null -eq $turn) { continue }
+                $t = [pscustomobject]@{ role = [string]$turn.role; parts = @($turn.parts) }
+                if ($null -ne $turn.openaiOutputItems) { $t.openaiOutputItems = @($turn.openaiOutputItems) }
+                $t
+            }
+        )
+        $Contents.Clear()
+        foreach ($turn in $restored) { [void]$Contents.Add($turn) }
+        if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Provider)) {
+            $script:Provider = [string]$ckpt.Provider
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Model)) {
+            $script:MODEL = [string]$ckpt.Model
+        }
+        Write-Host ("`n[Resumed checkpoint: {0} turn(s), saved {1} (provider {2}, model {3}).]" -f $Contents.Count, $ckpt.SavedAt, $script:Provider, $script:MODEL) -ForegroundColor Green
+        Show-GemmaSessionTranscript -Contents $Contents.ToArray() -Source "(checkpoint)"
+        continue
+    }
+
+    if ($trimmedInput -eq ".cd" -or $trimmedInput -eq "/cd") {
+        Write-Host ("`n[Current directory: " + (Get-Location).Path + "]") -ForegroundColor Cyan
+        continue
+    }
+    if ($trimmedInput -match '^(?:\.cd|/cd)\s+(.+)$') {
+        $targetPath = $Matches[1].Trim()
+        if (($targetPath.StartsWith('"') -and $targetPath.EndsWith('"')) -or ($targetPath.StartsWith("'") -and $targetPath.EndsWith("'"))) {
+            if ($targetPath.Length -ge 2) { $targetPath = $targetPath.Substring(1, $targetPath.Length - 2) }
+        }
+        $targetDir = $targetPath
+        if (-not [System.IO.Path]::IsPathRooted($targetDir)) {
+            $targetDir = Join-Path (Get-Location).Path $targetDir
+        }
+        if (Test-Path -LiteralPath $targetDir -PathType Container) {
+            Set-Location -LiteralPath $targetDir
+            [System.IO.Directory]::SetCurrentDirectory((Get-Location).ProviderPath)
+            if (Get-Command Update-GemmaWindowTitle -ErrorAction SilentlyContinue) { Update-GemmaWindowTitle }
+            Write-Host ("`n[Working directory changed to: " + (Get-Location).Path + "]") -ForegroundColor Green
+        } else {
+            Write-Host ("`n[Directory not found: " + $targetPath + "]") -ForegroundColor Red
+        }
+        continue
+    }
 
     if ($trimmedInput -ieq '.skills') {
         $skillList = Get-GemmaSkill -Name 'list'
@@ -241,6 +295,12 @@ while ($true) {
                 $filePath = $openFileDialog.FileName
                 $promptText = if ($isBinary) { "Analyze this attached file." } else { "Analyze this text/code." }
             } else {
+        if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Provider)) {
+            $script:Provider = [string]$ckpt.Provider
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Model)) {
+            $script:MODEL = [string]$ckpt.Model
+        }
                 Write-Host "`n[File selection cancelled]" -ForegroundColor Yellow
                 continue
             }

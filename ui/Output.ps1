@@ -75,3 +75,20 @@ function Normalize-MiraReply {
 
     return $Text.Trim()
 }
+
+function Write-GemmaCollapsedBlock {
+    param(
+        [string]$Text,
+        [string]$Label = 'output'
+    )
+
+    $content = ([string]$Text).TrimEnd()
+    if ([string]::IsNullOrWhiteSpace($content)) { return }
+
+    $script:LastToolOutput = $content
+    $script:LastToolOutputLabel = $Label
+    $script:LastToolOutputExpanded = $false
+    $lines = @($content -split "?
+")
+    Write-Host ('    + {0} {1} line(s)' -f $Label, $lines.Count) -ForegroundColor DarkGray
+}

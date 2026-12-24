@@ -897,4 +897,193 @@ function Invoke-GemmaHistoryCompaction {
 
 
 
+function Rollback-MiraTurn {
+    param(
+        [System.Collections.ArrayList]$History,
+        [int]$StartCount
+    )
+
+    while ($History.Count -gt $StartCount) {
+        $History.RemoveAt($History.Count - 1)
+    }
+}
+
+function Get-GemmaContextTokenLimit {
+    param([string]$Provider = $script:Provider, [string]$Model = $script:MODEL)
+    # Optional per-model/per-provider override in $MIRA_CONTEXT_TOKENS enables
+    # proactive trimming. Defaults to 900,000 tokens if unset to prevent exceeding model limits.
+    $table = if ($null -ne $MIRA_CONTEXT_TOKENS -and $MIRA_CONTEXT_TOKENS -is [hashtable]) { $MIRA_CONTEXT_TOKENS } else { @{} }
+    if ($null -ne $Model -and $table.ContainsKey($Model) -and $null -ne $table[$Model]) { return [int]$table[$Model] }
+    if ($null -ne $Provider -and $table.ContainsKey($Provider) -and $table[$Provider]) { return [int]$table[$Provider] }
+    return 1048576
+}
+function Get-GemmaTurnEstimatedTokens {
+    param($Turn)
+    # Cheap estimate: ~4 characters per token. No tokenizer dependency; the
+    # value only drives when trimming kicks in.
+    $chars = 0
+    if ($null -eq $Turn -or $null -eq $Turn.parts) { return 0 }
+    foreach ($part in @($Turn.parts)) {
+        if ($null -eq $part) { continue }
+        if ($null -ne $part.text) { $chars += ([string]$part.text).Length }
+        if ($null -ne $part.functionCall) {
+            $chars += ([string]$part.functionCall.name).Length
+            try { $chars += ([string]($part.functionCall.args | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
+        }
+        if ($null -ne $part.functionResponse) {
+            $chars += ([string]$part.functionResponse.name).Length
+            try { $chars += ([string]($part.functionResponse.response | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
+        }
+        if ($null -ne $part.inline_data) { $chars += (Get-GemmaMediaBase64Length -InlineData $part.inline_data) }
+        elseif ($null -ne $part.inlineData) {
+            $b64len = 0
+            try { $b64len = ([string]$part.inlineData.data).Length } catch { $b64len = 4096 }
+            if ($b64len -le 0) { $b64len = 4096 }
+            $chars += $b64len
+        }
+    }
+    return [int]($chars / 4.0)
+}
+
+function Get-GemmaHistoryEstimatedTokens {
+    param($Contents)
+    $total = 0
+    foreach ($turn in @($Contents)) { $total += Get-GemmaTurnEstimatedTokens -Turn $turn }
+    return $total
+}
+
+function Test-GemmaContextOverflowError {
+    param($ErrorRecord, [int]$Status = 0)
+    # Detects provider "context window exceeded" failures so the caller can
+    # trim history and retry instead of leaving the session permanently stuck.
+    $text = ''
+    if ($null -ne $ErrorRecord) { $text = [string]$ErrorRecord.Exception.Message }
+    if ([string]::IsNullOrWhiteSpace($text)) { return $false }
+    if ($text -match '(?i)context_length_exceeded|request_too_large|maximum context length|context length exceeded|context window|reduce the length|prompt is too long|too many tokens|token limit|exceeds the model|input tokens.*exceed') { return $true }
+    if ($Status -eq 400 -and $text -match '(?i)tokens') { return $true }
+    return $false
+}
+
+function Resolve-GemmaRetryAfterSeconds {
+    param([string]$Value)
+    # Accept both forms RFC 9110 allows for Retry-After: a count of seconds
+    # (possibly fractional) or an HTTP-date. Returns whole seconds to wait.
+    $trimmed = ([string]$Value).Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { return 0 }
+    $seconds = 0.0
+    if ([double]::TryParse($trimmed, [ref]$seconds)) { return [int][Math]::Max(0, [Math]::Ceiling($seconds)) }
+    $when = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($trimmed, [ref]$when)) { return [int][Math]::Max(0, [Math]::Ceiling(($when - [DateTimeOffset]::UtcNow).TotalSeconds)) }
+    return 0
+}
+
+function Get-GemmaTurnIsFunctionResponseOnly {
+    param($Turn)
+    # A user turn that only carries tool results (functionResponse parts) is not
+    # a logical turn start; it belongs to the preceding model(functionCall) turn.
+    if ($null -eq $Turn) { return $false }
+    $parts = @($Turn.parts)
+    if ($parts.Count -eq 0) { return $false }
+    foreach ($part in $parts) {
+        if ($null -eq $part) { continue }
+        if ($null -eq $part.functionResponse) { return $false }
+    }
+    return $true
+}
+
+function Get-GemmaLogicalTurnRanges {
+    param($History)
+    # Groups $History into logical user-initiated turn blocks. A block starts at
+    # a user turn that is NOT a functionResponse-only turn and extends through
+    # every following entry (model tool-call turns, user functionResponse turns,
+    # the final model turn) up to but not including the next logical user turn.
+    # Returns a list of @{ Start = <index>; End = <index exclusive> }.
+    $ranges = New-Object System.Collections.Generic.List[object]
+    $turns = @($History)
+    $start = -1
+    for ($i = 0; $i -lt $turns.Count; $i++) {
+        $turn = $turns[$i]
+        $role = if ($null -ne $turn) { [string]$turn.role } else { '' }
+        $isLogicalUserStart = ($role -eq 'user') -and (-not (Get-GemmaTurnIsFunctionResponseOnly -Turn $turn))
+        if ($isLogicalUserStart) {
+            if ($start -ge 0) { [void]$ranges.Add(@{ Start = $start; End = $i }) }
+            $start = $i
+        }
+    }
+    if ($start -ge 0) { [void]$ranges.Add(@{ Start = $start; End = $turns.Count }) }
+    return $ranges
+}
+
+function Limit-GemmaHistoryToLogicalTurns {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        [Parameter(Mandatory = $true)][int]$LimitTokens,
+        [switch]$Force
+    )
+    # Drops whole logical turn groups from the oldest end while always preserving
+    # the newest logical group. Never leaves $History[0] as a model turn or an
+    # orphaned functionResponse turn, so functionCall/functionResponse pairing and
+    # OpenAI tool-output matching stay intact. Returns the number of entries dropped.
+    $estimated = Get-GemmaHistoryEstimatedTokens -Contents $History
+    if (-not $Force -and $estimated -le $LimitTokens) { return 0 }
+    if ($History.Count -eq 0) { return 0 }
+    if ($History.Count -le 1) { return 0 }
+
+    $ranges = @(Get-GemmaLogicalTurnRanges -History $History)
+    if ($ranges.Count -eq 0) { return 0 }
+
+    $removed = 0
+    # Drop complete oldest groups, but never the newest group (last range).
+    for ($r = 0; $r -lt ($ranges.Count - 1); $r++) {
+        if ($estimated -le $LimitTokens) { break }
+        $start = [int]$ranges[$r].Start
+        $end = [int]$ranges[$r].End
+        if ($start -lt 0 -or $end -le $start) { continue }
+        for ($i = $start; $i -lt $end -and $i -lt $History.Count; $i++) {
+            $turnTokens = Get-GemmaTurnEstimatedTokens -Turn $History[$i]
+            if ($turnTokens -le 0) { $turnTokens = 1 }
+            $estimated -= $turnTokens
+        }
+        $count = [Math]::Min($end, $History.Count) - $start
+        if ($count -gt 0) {
+            $History.RemoveRange($start, $count)
+            $removed += $count
+            for ($q = $r + 1; $q -lt $ranges.Count; $q++) {
+                $ranges[$q] = @{ Start = [int]$ranges[$q].Start - $count; End = [int]$ranges[$q].End - $count }
+            }
+        }
+    }
+    if ($removed -gt 0 -and $estimated -gt $LimitTokens) {
+        Write-Host ('[context] Dropped {0} oldest entr(ies) but ~{1} tokens remain over the {2} token limit; the newest turn alone is too large.' -f $removed, $estimated, $LimitTokens) -ForegroundColor Yellow
+    }
+    return $removed
+}
+
+function Limit-GemmaHistory {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        [Parameter(Mandatory = $true)][int]$LimitTokens,
+        [switch]$Force
+    )
+    # Keeps the conversation under the estimated token limit by dropping whole
+    # logical turn groups (user -> model(functionCall) -> user(functionResponse)
+    # -> model) so functionCall/functionResponse pairing is never broken and
+    # $History[0] is never a model or orphaned functionResponse turn.
+    return (Limit-GemmaHistoryToLogicalTurns -History $History -LimitTokens $LimitTokens -Force:$Force)
+}
+
+function Invoke-GemmaHistoryCompaction {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        [string]$Provider = $script:Provider,
+        [string]$Model = $script:MODEL
+    )
+    # Entry point used before every request and reactively on context errors.
+    # Returns $true when the history changed.
+    $limit = Get-GemmaContextTokenLimit -Provider $Provider -Model $Model
+    if ($null -eq $limit) { return $false }
+    $before = $History.Count
+    [void](Limit-GemmaHistory -History $History -LimitTokens $limit)
+    return ($History.Count -ne $before)
+}
 
