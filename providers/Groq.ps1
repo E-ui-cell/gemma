@@ -71,7 +71,7 @@ function Build-GemmaGroqChatPayload {
     )
 
     # Request-time tool-output bounding (see Build-GemmaOpenAIChatPayload).
-    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents))
+    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
     # Request-time image bounding (see Build-GemmaOpenAIChatPayload).
     $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 

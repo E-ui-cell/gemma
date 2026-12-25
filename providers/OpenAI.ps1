@@ -98,8 +98,8 @@ function ConvertTo-GemmaOpenAITools {
 
 function Build-GemmaOpenAIChatPayload {
     param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
-    # Request-time tool-output bounding: older tool results become stubs.
-    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents))
+    # Request-time tool-output bounding: prior turns are offloaded; current turn keeps the newest results.
+    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
     # Request-time image bounding: only current-turn images stay inline; older
     # turns become text stubs in the request copy (Gemini path already does this).
     $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
@@ -270,7 +270,7 @@ function ConvertTo-GemmaOpenAIResponsesInput {
 function Build-GemmaOpenAIResponsesPayload {
     param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
     # Request-time tool-output bounding (see Build-GemmaOpenAIChatPayload).
-    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents))
+    $Contents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
     # Request-time image bounding (see Build-GemmaOpenAIChatPayload).
     $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 

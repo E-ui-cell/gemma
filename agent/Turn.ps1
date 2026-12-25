@@ -489,7 +489,11 @@
                                     & $EmitText ([string][char]10) $CurrentAttempt $true
                                 }
                                 if (-not $isThought -and $ParseState.LastPartWasThought) {
-                                    & $EmitText ([string][char]10) $CurrentAttempt $false
+                                    # Keep this newline on the thought color. Marking it as
+                                    # answer text made the whole thought line print cyan in
+                                    # line mode, because that mode colors a line from the
+                                    # chunk that contains the newline.
+                                    & $EmitText ([string][char]10) $CurrentAttempt $true
                                 }
                                 & $EmitText ([string]$incomingPart.text) $CurrentAttempt $isThought
                             }
@@ -1371,6 +1375,27 @@
                                         catch { throw "OpenAI returned malformed Responses SSE data: $($_.Exception.Message)" }
 
                                         $eventType = [string]$sseEvent.type
+                                        $webItem = $null
+                                        if ($null -ne $sseEvent.item -and [string]$sseEvent.item.type -eq 'web_search_call') { $webItem = $sseEvent.item }
+                                        elseif ($null -ne $sseEvent.output_item -and [string]$sseEvent.output_item.type -eq 'web_search_call') { $webItem = $sseEvent.output_item }
+                                        elseif ($eventType -like 'response.web_search_call.*') { $webItem = $sseEvent }
+                                        if ($null -ne $webItem) {
+                                            $webId = [string]$webItem.id
+                                            if ([string]::IsNullOrWhiteSpace($webId)) { $webId = [string]$webItem.item_id }
+                                            if ([string]::IsNullOrWhiteSpace($webId)) { $webId = 'web_search' }
+                                            if (-not $script:GemmaAnnouncedWebSearches) { $script:GemmaAnnouncedWebSearches = @{} }
+                                            if (-not $script:GemmaAnnouncedWebSearches.ContainsKey($webId)) {
+                                                $webQuery = ''
+                                                try { if ($null -ne $webItem.action) { $webQuery = [string]$webItem.action.query } } catch {}
+                                                $webDone = ($eventType -match 'completed|done|added')
+                                                if ([string]::IsNullOrWhiteSpace($webQuery) -and -not $webDone) { }
+                                                else {
+                                                    $script:GemmaAnnouncedWebSearches[$webId] = $true
+                                                    $webNotice = if ([string]::IsNullOrWhiteSpace($webQuery)) { '[Web search]' } else { '[Web search] ' + $webQuery.Trim() }
+                                                    $streamQueue.Enqueue([pscustomobject]@{ Text = ($webNotice + [string][char]10); IsThought = $false; Notice = $true })
+                                                }
+                                            }
+                                        }
                                         if ($eventType -eq 'response.output_text.delta' -or $eventType -eq 'response.refusal.delta') {
                                             $deltaText = [string]$sseEvent.delta
                                             if (-not [string]::IsNullOrEmpty($deltaText)) {
@@ -1568,6 +1593,7 @@
             $streamDisplayState = @{
                 Mode = $streamMode
                 LineBuffer = ''
+                LineIsThought = $false
                 OutputText = ''
                 HasOutput = $false
                 LastChar = [char]0
@@ -1582,14 +1608,48 @@
                 [Console]::Write(([string][char]13) + (' ' * $clearWidth) + [string][char]13)
                 [Console]::Out.Flush()
             }
+            $flushStreamLine = {
+                param([string]$Text, [bool]$AsThought)
+                if ([string]::IsNullOrEmpty($Text)) { return }
+                if (-not $streamDisplayState.HasOutput) {
+                    & $prepareStreamBody
+                    $streamDisplayState.HasOutput = $true
+                }
+                $color = if ($AsThought) { 'DarkGray' } else { 'Cyan' }
+                if ($streamDisplayState.CommandMode) {
+                    [Console]::Out.Write($Text)
+                    [Console]::Out.Flush()
+                } else {
+                    Write-Host $Text.TrimEnd([char]13,[char]10) -ForegroundColor $color
+                }
+                $streamDisplayState.LastChar = [char]10
+            }
             $writeStreamChunk = {
                 param($Item)
                 $Chunk = if ($Item -is [psobject] -or $Item -is [hashtable]) { [string]$Item.Text } else { [string]$Item }
                 $isThoughtChunk = if ($Item -is [psobject] -or $Item -is [hashtable]) { [bool]$Item.IsThought } else { $false }
+                $isNotice = $false
+                if ($Item -is [psobject] -or $Item -is [hashtable]) {
+                    $noticeProp = $Item.PSObject.Properties['Notice']
+                    if ($null -ne $noticeProp) { $isNotice = [bool]$noticeProp.Value }
+                }
                 $fgColor = if ($isThoughtChunk) { 'DarkGray' } else { 'Cyan' }
 
                 if ([string]::IsNullOrEmpty($Chunk)) { return }
                 $Chunk = $Chunk.Replace(([string][char]9),'    ')
+                if ($isNotice) {
+                    if ($streamDisplayState.LineBuffer.Length -gt 0) {
+                        & $flushStreamLine $streamDisplayState.LineBuffer ([bool]$streamDisplayState.LineIsThought)
+                        $streamDisplayState.LineBuffer = ''
+                    }
+                    if (-not $streamDisplayState.HasOutput) {
+                        & $prepareStreamBody
+                        $streamDisplayState.HasOutput = $true
+                    }
+                    Write-Host $Chunk.TrimEnd([char]13,[char]10) -ForegroundColor DarkCyan
+                    $streamDisplayState.LastChar = [char]10
+                    return
+                }
                 $streamDisplayState.OutputText += $Chunk
                 if ($streamDisplayState.Mode -eq 'delta') {
                     if (-not $streamDisplayState.HasOutput) {
@@ -1606,6 +1666,11 @@
                     return
                 }
 
+                if ($streamDisplayState.LineBuffer.Length -gt 0 -and [bool]$streamDisplayState.LineIsThought -ne $isThoughtChunk) {
+                    & $flushStreamLine $streamDisplayState.LineBuffer ([bool]$streamDisplayState.LineIsThought)
+                    $streamDisplayState.LineBuffer = ''
+                }
+                $streamDisplayState.LineIsThought = $isThoughtChunk
                 $streamDisplayState.LineBuffer += $Chunk
                 while (($newlineIndex = $streamDisplayState.LineBuffer.IndexOf([char]10)) -ge 0) {
                     $completeLine = $streamDisplayState.LineBuffer.Substring(0,$newlineIndex + 1)
@@ -1672,7 +1737,8 @@
                     [Console]::Out.WriteLine()
                     [Console]::Out.Flush()
                 } else {
-                    Write-Host $remainingLine -ForegroundColor Cyan
+                    $remainColor = if ($streamDisplayState.LineIsThought) { 'DarkGray' } else { 'Cyan' }
+                    Write-Host $remainingLine -ForegroundColor $remainColor
                 }
                 $streamDisplayState.LastChar = [char]10
             }
@@ -1787,9 +1853,10 @@
                             ($script:ContextOverflowRetriesUsed -lt 3)) {
                             $script:ContextOverflowRetriesUsed++
                             $imgDropped = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
+                            $toolOffloaded = Remove-GemmaConsumedToolOutputs -History $Contents -UntilIndex $turnStartCount
                             $dropped = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
-                            if ($dropped -gt 0 -or $imgDropped -gt 0) {
-                                Write-Host ("[context] {0} reported a context-length error; dropped {1} oldest turn(s) and {2} consumed image(s); retrying the round." -f $requestProviderLabel, $dropped, $imgDropped) -ForegroundColor Yellow
+                            if ($dropped -gt 0 -or $imgDropped -gt 0 -or $toolOffloaded -gt 0) {
+                                Write-Host ("[context] {0} reported a context-length error; dropped {1} oldest turn(s), {2} consumed image(s), offloaded {3} prior tool result(s); retrying the round." -f $requestProviderLabel, $dropped, $imgDropped, $toolOffloaded) -ForegroundColor Yellow
                                 $toolRounds--
                                 continue
                             }
@@ -1870,9 +1937,10 @@
                             ($script:ContextOverflowRetriesUsed -lt 3)) {
                             $script:ContextOverflowRetriesUsed++
                             $healImg = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
+                            $healTools = Remove-GemmaConsumedToolOutputs -History $Contents -UntilIndex $turnStartCount
                             $healDrop = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
-                            if ($healImg -gt 0 -or $healDrop -gt 0) {
-                                Write-Host "[context] $fbLabel reported a context-length error; dropped $healImg consumed image(s) and $healDrop oldest turn(s); retrying the round." -ForegroundColor DarkCyan
+                            if ($healImg -gt 0 -or $healDrop -gt 0 -or $healTools -gt 0) {
+                                Write-Host "[context] $fbLabel reported a context-length error; dropped $healImg consumed image(s), offloaded $healTools prior tool result(s), and dropped $healDrop oldest turn(s); retrying the round." -ForegroundColor DarkCyan
                                 $toolRounds--
                                 continue
                             }
@@ -2073,6 +2141,15 @@
                             output = 'Not run because the user denied or cancelled an earlier command in this response.'
                         }
                     } else {
+                        if ($toolName -eq 'web_search') {
+                            $searchQuery = ''
+                            try { $searchQuery = [string]$call.args.query } catch {}
+                            if ([string]::IsNullOrWhiteSpace($searchQuery)) {
+                                Write-Host '[Web search]' -ForegroundColor DarkCyan
+                            } else {
+                                Write-Host ("[Web search] " + $searchQuery.Trim()) -ForegroundColor DarkCyan
+                            }
+                        }
                         $toolResult = Invoke-GemmaToolCall -Call $call
                         if (Test-GemmaToolCancelledByUser -ToolResult $toolResult) {
                             $toolBatchCancelled = $true
@@ -2087,6 +2164,28 @@
                     }
                     $toolResult = $limitedToolResult.Result
                     $turnToolOutputChars += [int]$limitedToolResult.UsedChars
+                    if ($toolName -eq 'web_search') {
+                        $searchBody = ''
+                        if ($toolResult -is [System.Collections.IDictionary]) {
+                            foreach ($searchKey in @('research','output','error')) {
+                                if ($toolResult.Contains($searchKey) -and -not [string]::IsNullOrWhiteSpace([string]$toolResult[$searchKey])) {
+                                    $searchBody = [string]$toolResult[$searchKey]
+                                    break
+                                }
+                            }
+                        } elseif ($null -ne $toolResult) {
+                            foreach ($searchKey in @('research','output','error')) {
+                                $searchProp = $toolResult.PSObject.Properties[$searchKey]
+                                if ($null -ne $searchProp -and -not [string]::IsNullOrWhiteSpace([string]$searchProp.Value)) {
+                                    $searchBody = [string]$searchProp.Value
+                                    break
+                                }
+                            }
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($searchBody)) {
+                            Write-Host $searchBody -ForegroundColor Gray
+                        }
+                    }
                     Write-Host ("[Tool result] " + (Get-GemmaToolResultStatusText -ToolName $toolName -ToolResult $toolResult)) -ForegroundColor DarkGray
 
                     # Gemini function_response.response must be a JSON object
@@ -2225,6 +2324,9 @@
             # The model has now seen and answered about every image in this turn.
             # Drop the inline bytes from history so later turns stay cheap.
             [void](Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount)
+            # The model has answered using these tool results. Drop the bodies
+            # so the next user turn does not re-send them in the payload.
+            [void](Remove-GemmaConsumedToolOutputs -History $Contents)
             if ($script:OneShot) { $script:OneShotCompleted = $true }
         }
         finally {

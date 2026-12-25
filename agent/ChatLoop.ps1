@@ -409,6 +409,131 @@ while ($true) {
         }
     }
     # ==========================================================================
+    # COPY LAST ASSISTANT MESSAGE (.copy)
+    # ==========================================================================
+    elseif ($trimmedInput -eq '.copy' -or $trimmedInput.StartsWith('.copy ')) {
+        $lastModelTurn = $Contents | Where-Object { $_.role -eq 'model' } | Select-Object -Last 1
+        if (-not $lastModelTurn) {
+            Write-Host "`n[No model reply to copy]" -ForegroundColor Yellow
+            continue
+        }
+        $copyText = (@($lastModelTurn.parts | Where-Object { $null -ne $_.text -and -not $_.thought } | ForEach-Object { [string]$_.text }) -join "`n").Trim()
+        if ([string]::IsNullOrWhiteSpace($copyText)) {
+            Write-Host "`n[Last model reply has no text to copy]" -ForegroundColor Yellow
+            continue
+        }
+        $copied = $false
+        try {
+            Set-Clipboard -Value $copyText -ErrorAction Stop
+            $copied = $true
+        } catch {}
+        if (-not $copied) {
+            try {
+                Initialize-GemmaNativeWindows
+                [GemmaNativeWindows]::WriteText($copyText)
+                $copied = $true
+            } catch {
+                Write-Host ("`n[Clipboard write failed]: " + $_.Exception.Message) -ForegroundColor Red
+                continue
+            }
+        }
+        Write-Host ("`n[Copied last reply to the clipboard: {0} characters]" -f $copyText.Length) -ForegroundColor Green
+        continue
+    }
+    # ==========================================================================
+    # PASTE CLIPBOARD AND SEND (.paste)
+    # Text is saved in the working directory, then sent. A copied file or image
+    # is sent as inline base64; inline bytes are dropped after the answer.
+    # ==========================================================================
+    elseif ($trimmedInput -eq '.paste' -or $trimmedInput.StartsWith('.paste ')) {
+        $pastePrompt = ''
+        if ($trimmedInput.Length -gt 6) { $pastePrompt = $trimmedInput.Substring(6).Trim() }
+        $pasteError = ''
+        $fileDrops = @()
+        $clipImage = $null
+        $clipText = $null
+        try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop } catch {}
+        try { Add-Type -AssemblyName System.Drawing -ErrorAction Stop } catch {}
+        try {
+            if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+                $fileDrops = @([System.Windows.Forms.Clipboard]::GetFileDropList())
+            }
+        } catch { $pasteError = $_.Exception.Message }
+        if ($fileDrops.Count -eq 0) {
+            try {
+                if ([System.Windows.Forms.Clipboard]::ContainsImage()) {
+                    $clipImage = [System.Windows.Forms.Clipboard]::GetImage()
+                }
+            } catch { if (-not $pasteError) { $pasteError = $_.Exception.Message } }
+        }
+        if ($fileDrops.Count -eq 0 -and $null -eq $clipImage) {
+            try { $clipText = [string](Get-Clipboard -Raw -ErrorAction Stop) } catch {}
+            if ([string]::IsNullOrEmpty($clipText)) {
+                try {
+                    Initialize-GemmaNativeWindows
+                    $clipText = [string][GemmaNativeWindows]::ReadText()
+                } catch { if (-not $pasteError) { $pasteError = $_.Exception.Message } }
+            }
+        }
+        if ($fileDrops.Count -gt 0) {
+            $pasteParts = New-Object System.Collections.Generic.List[object]
+            $listed = New-Object System.Collections.Generic.List[string]
+            foreach ($droppedPath in $fileDrops) {
+                $droppedPath = [string]$droppedPath
+                if (-not (Test-Path -LiteralPath $droppedPath -PathType Leaf)) {
+                    Write-Host ("`n[Clipboard file is not a file: {0}]" -f $droppedPath) -ForegroundColor Yellow
+                    continue
+                }
+                $ext = [System.IO.Path]::GetExtension($droppedPath).ToLowerInvariant()
+                $mimeType = switch ($ext) {
+                    '.png' { 'image/png' } '.jpg' { 'image/jpeg' } '.jpeg' { 'image/jpeg' }
+                    '.gif' { 'image/gif' } '.webp' { 'image/webp' } '.bmp' { 'image/bmp' }
+                    '.pdf' { 'application/pdf' } '.mp3' { 'audio/mp3' } '.wav' { 'audio/wav' }
+                    '.mp4' { 'video/mp4' } '.json' { 'application/json' } '.csv' { 'text/csv' }
+                    '.html' { 'text/html' } '.xml' { 'text/xml' } default { 'application/octet-stream' }
+                }
+                $fileBytes = [System.IO.File]::ReadAllBytes($droppedPath)
+                [void]$pasteParts.Add(@{ inline_data = @{ mime_type = $mimeType; data = [Convert]::ToBase64String($fileBytes) } })
+                [void]$listed.Add(('{0} ({1}, {2} bytes)' -f $droppedPath, $mimeType, $fileBytes.Length))
+                Write-Host ("`n[Pasted file: {0} | {1} | {2} bytes]" -f $droppedPath, $mimeType, $fileBytes.Length) -ForegroundColor DarkYellow
+            }
+            if ($pasteParts.Count -eq 0) { continue }
+            $note = "Pasted file(s) from the clipboard:`n" + ($listed -join "`n")
+            if (-not [string]::IsNullOrWhiteSpace($pastePrompt)) { $note = $pastePrompt + "`n`n" + $note }
+            [void]$pasteParts.Add(@{ text = $note })
+            $userParts = @($pasteParts.ToArray())
+        }
+        elseif ($null -ne $clipImage) {
+            $ms = New-Object System.IO.MemoryStream
+            $clipImage.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $fileBytes = $ms.ToArray()
+            $ms.Dispose()
+            $clipImage.Dispose()
+            $note = 'Pasted image from the clipboard.'
+            if (-not [string]::IsNullOrWhiteSpace($pastePrompt)) { $note = $pastePrompt + "`n`n" + $note }
+            Write-Host ("`n[Pasted clipboard image: {0} bytes]" -f $fileBytes.Length) -ForegroundColor DarkYellow
+            $userParts = @(
+                @{ inline_data = @{ mime_type = 'image/png'; data = [Convert]::ToBase64String($fileBytes) } },
+                @{ text = $note }
+            )
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($clipText)) {
+            $stamp = Get-Date -Format 'HH.mm.ss-MM.dd.yy'
+            $clipName = 'clip_t_{0}.txt' -f $stamp
+            $clipPath = Join-Path (Get-Location).Path $clipName
+            [System.IO.File]::WriteAllText($clipPath, $clipText, [System.Text.UTF8Encoding]::new($false))
+            Write-Host ("`n[Pasted clipboard text saved to {0} ({1} characters)]" -f $clipPath, $clipText.Length) -ForegroundColor DarkYellow
+            $sent = "[Clipboard text saved to {0}]:`n{1}" -f $clipName, $clipText
+            if (-not [string]::IsNullOrWhiteSpace($pastePrompt)) { $sent = $pastePrompt + "`n`n" + $sent }
+            $userParts = @( @{ text = $sent } )
+        }
+        else {
+            if ([string]::IsNullOrWhiteSpace($pasteError)) { $pasteError = 'Clipboard is empty or its format is not text, a file, or an image.' }
+            Write-Host ("`n[Paste failed]: " + $pasteError) -ForegroundColor Red
+            continue
+        }
+    }
+    # ==========================================================================
     # SCREENSHOT FROM CLIPBOARD (.shot)
     # ==========================================================================
     elseif ($trimmedInput -eq ".shot" -or $trimmedInput.StartsWith(".shot ")) {

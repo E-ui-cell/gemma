@@ -1,0 +1,65 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 450" width="100%" height="100%">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .box { fill: #161b22; stroke: #30363d; stroke-width: 2; rx: 12; }
+      .title { font-family: 'Segoe UI', system-ui, sans-serif; font-size: 16px; font-weight: 700; fill: #58a6ff; }
+      .sub { font-family: 'Segoe UI', system-ui, sans-serif; font-size: 12px; fill: #8b949e; }
+      .code { font-family: 'Consolas', monospace; font-size: 11px; fill: #3fb950; }
+      .label { font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; font-weight: 600; fill: #c9d1d9; }
+      .arrow-solid { stroke: #58a6ff; stroke-width: 3; fill: none; stroke-linecap: round; }
+      .arrow-green { stroke: #3fb950; stroke-width: 3; fill: none; stroke-linecap: round; }
+    </style>
+    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#58a6ff" />
+    </marker>
+    <marker id="arrowhead-green" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="900" height="450" class="bg" />
+
+  <!-- Title -->
+  <text x="450" y="40" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="20" font-weight="700" fill="#f0f6fc">GEMMA HTTP Compression Pipeline (Gzip / Deflate)</text>
+
+  <!-- Client Box (PC / GEMMA) -->
+  <rect x="50" y="90" width="270" height="300" class="box" />
+  <text x="80" y="130" class="title">🖥️ PC / GEMMA Agent</text>
+  <text x="80" y="155" class="sub">gemma.ps1 | Turn.ps1</text>
+  <rect x="70" y="180" width="230" height="85" fill="#21262d" rx="6" stroke="#30363d"/>
+  <text x="85" y="205" class="label">Outgoing Request</text>
+  <text x="85" y="225" class="code">POST /chat/completions</text>
+  <text x="85" y="245" class="code">Content-Type: application/json</text>
+  
+  <rect x="70" y="285" width="230" height="85" fill="#21262d" rx="6" stroke="#30363d"/>
+  <text x="85" y="310" class="label">Incoming Decompression</text>
+  <text x="85" y="330" class="code">Accept-Encoding: gzip, deflate</text>
+  <text x="85" y="350" class="code">Auto Decompress Stream</text>
+
+  <!-- Server Box (API Endpoint) -->
+  <rect x="580" y="90" width="270" height="300" class="box" />
+  <text x="610" y="130" class="title">☁️ AI API Endpoint</text>
+  <text x="610" y="155" class="sub">Gemini / OpenAI / Groq / Antigravity</text>
+  <rect x="600" y="180" width="230" height="85" fill="#21262d" rx="6" stroke="#30363d"/>
+  <text x="615" y="205" class="label">JSON Payload Parser</text>
+  <text x="615" y="225" class="code">Raw JSON Request Body</text>
+  <text x="615" y="245" class="code">Reasoning &amp; Inference</text>
+
+  <rect x="600" y="285" width="230" height="85" fill="#21262d" rx="6" stroke="#30363d"/>
+  <text x="615" y="310" class="label">Gzip Compression</text>
+  <text x="615" y="330" class="code">Content-Encoding: gzip</text>
+  <text x="615" y="350" class="code">Stream Chunk Compression</text>
+
+  <!-- Top Arrow: Request (PC -> API) -->
+  <path d="M 322 222 L 578 222" class="arrow-solid" marker-end="url(#arrowhead)" />
+  <rect x="375" y="198" width="150" height="28" fill="#0d1117" rx="4" />
+  <text x="450" y="217" text-anchor="middle" font-family="'Segoe UI', sans-serif" font-size="12" font-weight="600" fill="#58a6ff">JSON Payload (POST)</text>
+
+  <!-- Bottom Arrow: Response (API -> PC) -->
+  <path d="M 578 328 L 322 328" class="arrow-green" marker-end="url(#arrowhead-green)" />
+  <rect x="365" y="304" width="170" height="28" fill="#0d1117" rx="4" />
+  <text x="450" y="323" text-anchor="middle" font-family="'Segoe UI', sans-serif" font-size="12" font-weight="600" fill="#3fb950">Gzip / Deflate Stream</text>
+
+</svg>

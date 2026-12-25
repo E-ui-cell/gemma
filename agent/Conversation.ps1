@@ -362,72 +362,199 @@ function ConvertTo-GemmaBoundedContents {
     return @($newContents.ToArray())
 }
 
+function Get-GemmaToolResponseValue {
+    param([AllowNull()][object]$Response, [Parameter(Mandatory = $true)][string]$Name)
+    if ($null -eq $Response) { return $null }
+    if ($Response -is [System.Collections.IDictionary]) {
+        if ($Response.Contains($Name)) { return $Response[$Name] }
+        return $null
+    }
+    $prop = $Response.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+function Copy-GemmaToolResponse {
+    param([AllowNull()][object]$Response)
+    $copy = @{}
+    if ($null -eq $Response) { return $copy }
+    if ($Response -is [System.Collections.IDictionary]) {
+        foreach ($key in @($Response.Keys)) { $copy[[string]$key] = $Response[$key] }
+        return $copy
+    }
+    foreach ($prop in @($Response.PSObject.Properties)) { $copy[[string]$prop.Name] = $prop.Value }
+    return $copy
+}
+
+function ConvertTo-GemmaOffloadedToolResponse {
+    # Shrink one functionResponse.response. Keeps ids, status, and a short head
+    # of the bulky text so later requests remember what ran without the body.
+    param([AllowNull()][object]$Response, [int]$KeepChars = 2000)
+    if ($KeepChars -lt 200) { $KeepChars = 200 }
+    $copy = Copy-GemmaToolResponse -Response $Response
+    $changed = $false
+    $omitted = 0
+    foreach ($key in @('output','result','error','research','chunk','stdout','stderr','content')) {
+        if (-not $copy.Contains($key)) { continue }
+        $val = $copy[$key]
+        if ($val -isnot [string]) { continue }
+        if ($val.Length -le $KeepChars) { continue }
+        $omitted += ($val.Length - $KeepChars)
+        $copy[$key] = $val.Substring(0, $KeepChars) + ('{0}[...tool output offloaded: {1} chars omitted. Re-run the tool if the full output is needed.]' -f [Environment]::NewLine, ($val.Length - $KeepChars))
+        $copy[$key + '_truncated'] = $true
+        $changed = $true
+        break
+    }
+    $image = $copy['image']
+    $imageData = $null
+    if ($image -is [System.Collections.IDictionary] -and $image.Contains('data')) { $imageData = [string]$image['data'] }
+    elseif ($null -ne $image -and $null -ne $image.PSObject.Properties['data']) { $imageData = [string]$image.data }
+    if (-not [string]::IsNullOrEmpty($imageData) -and $imageData.Length -gt 256) {
+        $note = @{ omitted = $true; note = 'Screenshot bytes were delivered inline for that step and are not kept in later payloads.' }
+        if ($copy.Contains('bytes')) { $note.bytes = $copy['bytes'] }
+        if ($copy.Contains('width')) { $note.width = $copy['width'] }
+        if ($copy.Contains('height')) { $note.height = $copy['height'] }
+        $copy['image'] = $note
+        $omitted += $imageData.Length
+        $changed = $true
+    }
+    return [pscustomobject]@{ Response = $copy; Changed = $changed; OmittedChars = $omitted }
+}
+
+function Remove-GemmaConsumedToolOutputs {
+    # Once the model has already consumed a tool result, replace the bulky body
+    # in history so later turns do not re-send it. Pairing (name/id) stays.
+    # UntilIndex is exclusive; -1 means the end of history.
+    param(
+        [Parameter(Mandatory = $true)][object]$History,
+        [int]$FromIndex = 0,
+        [int]$UntilIndex = -1
+    )
+    $count = @($History).Count
+    if ($UntilIndex -lt 0 -or $UntilIndex -gt $count) { $UntilIndex = $count }
+    if ($FromIndex -lt 0) { $FromIndex = 0 }
+    $keepChars = [int]$MIRA_TOOL_OUTPUT_KEEP_CHARS
+    $offloaded = 0
+    $omittedChars = 0
+    for ($i = $FromIndex; $i -lt $UntilIndex; $i++) {
+        $turn = @($History)[$i]
+        if ($null -eq $turn -or $null -eq $turn.parts) { continue }
+        $changed = $false
+        $newParts = New-Object System.Collections.Generic.List[object]
+        foreach ($part in @($turn.parts)) {
+            if ($null -ne $part -and $null -ne $part.functionResponse) {
+                if ([string]$part.functionResponse.name -eq 'web_search') {
+                    [void]$newParts.Add($part)
+                    continue
+                }
+                $shrunk = ConvertTo-GemmaOffloadedToolResponse -Response $part.functionResponse.response -KeepChars $keepChars
+                if ($shrunk.Changed) {
+                    $fr = @{ name = $part.functionResponse.name; response = $shrunk.Response }
+                    if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) {
+                        $fr.id = [string]$part.functionResponse.id
+                    }
+                    [void]$newParts.Add(@{ functionResponse = $fr })
+                    $changed = $true
+                    $offloaded++
+                    $omittedChars += [int]$shrunk.OmittedChars
+                    continue
+                }
+            }
+            [void]$newParts.Add($part)
+        }
+        if ($changed) {
+            $newTurn = @{ role = $turn.role; parts = @($newParts.ToArray()) }
+            if ($null -ne $turn.openaiOutputItems) { $newTurn.openaiOutputItems = @($turn.openaiOutputItems) }
+            $History[$i] = $newTurn
+        }
+    }
+    if ($offloaded -gt 0) {
+        Write-Host ("[context] offloaded {0} consumed tool result(s) (~{1} chars) from history; they will not be re-sent in full." -f $offloaded, $omittedChars) -ForegroundColor DarkCyan
+    }
+    return $offloaded
+}
+
 function ConvertTo-GemmaBoundedToolOutputs {
-    # Request-time tool-output bounding: the newest tool results are sent
-    # verbatim; older ones are truncated to a small stub in the request copy.
-    # The shared history is never mutated - only the request projection.
-    param([object]$ContentsObject)
+    # Request-time tool-output bounding. Tool results from earlier user turns
+    # are offloaded to a stub even when there are only a few of them. Inside
+    # the current turn the newest results stay verbatim so the model can finish
+    # the task; older results in that same turn are stubbed. History is not
+    # mutated here - only the request projection.
+    param([object]$ContentsObject, [int]$CurrentTurnStart = 0)
     $keepCount = [int]$MIRA_TOOL_OUTPUT_KEEP_COUNT
     $keepChars = [int]$MIRA_TOOL_OUTPUT_KEEP_CHARS
     if ($keepCount -lt 0) { $keepCount = 0 }
     if ($keepChars -lt 200) { $keepChars = 200 }
 
-    $total = 0
+    $responseSlots = New-Object System.Collections.Generic.List[object]
+    $turnIndex = 0
     foreach ($turn in @($ContentsObject)) {
-        if ($null -eq $turn) { continue }
+        $partIndex = 0
         foreach ($part in @($turn.parts)) {
-            if ($null -ne $part -and $null -ne $part.functionResponse) { $total++ }
+            if ($null -ne $part -and $null -ne $part.functionResponse) {
+                # web_search briefs stay in the session so later turns can cite them.
+                if ([string]$part.functionResponse.name -eq 'web_search') { $partIndex++; continue }
+                [void]$responseSlots.Add(@{ turn = $turnIndex; part = $partIndex; prior = ($turnIndex -lt $CurrentTurnStart) })
+            }
+            $partIndex++
         }
+        $turnIndex++
     }
-    if ($total -le $keepCount) { return $ContentsObject }
-    # Keep the NEWEST $keepCount responses verbatim; truncate everything older.
-    $cutFrom = $total - $keepCount
+    # Among current-turn results, only the oldest past the keep window are stubs.
+    $currentSlots = @($responseSlots | Where-Object { -not $_.prior })
+    $currentCut = 0
+    if ($currentSlots.Count -gt $keepCount) { $currentCut = $currentSlots.Count - $keepCount }
+    $offloadKeys = @{}
+    $currentSeen = 0
+    foreach ($slot in $responseSlots) {
+        $offload = $false
+        if ($slot.prior) { $offload = $true }
+        else {
+            if ($currentSeen -lt $currentCut) { $offload = $true }
+            $currentSeen++
+        }
+        if ($offload) { $offloadKeys["$($slot.turn):$($slot.part)"] = $true }
+    }
+    if ($offloadKeys.Count -eq 0) { return $ContentsObject }
 
     $newContents = New-Object System.Collections.Generic.List[object]
-    $seen = 0
     $changed = $false
+    $turnIndex = 0
     foreach ($turn in @($ContentsObject)) {
-        if ($null -eq $turn) { $newContents.Add($turn); continue }
+        if ($null -eq $turn) { $newContents.Add($turn); $turnIndex++; continue }
         $parts = @($turn.parts)
         $turnChanged = $false
         $newParts = New-Object System.Collections.Generic.List[object]
+        $partIndex = 0
         foreach ($part in $parts) {
-            $truncate = $false
-            $longField = $null
-            if ($null -ne $part -and $null -ne $part.functionResponse) {
-                if ($seen -lt $cutFrom) {
-                    $resp = $part.functionResponse.response
-                    if ($resp -is [System.Collections.IDictionary]) {
-                        foreach ($key in @('output','result','error','research','chunk')) {
-                            if ($resp.Contains($key)) {
-                                $val = [string]$resp[$key]
-                                if ($val.Length -gt $keepChars) { $truncate = $true; $longField = $key; break }
-                            }
-                        }
-                    }
-                }
-                $seen++
+            $doOffload = $false
+            if ($null -ne $part -and $null -ne $part.functionResponse -and $offloadKeys.ContainsKey("${turnIndex}:${partIndex}")) {
+                $doOffload = $true
             }
-            if ($truncate) {
-                $resp = $part.functionResponse.response
-                $text = [string]$resp[$longField]
-                $omitted = $text.Length - $keepChars
-                $stub = $text.Substring(0, $keepChars) + ('{0}[...older tool output truncated to save context: {1} chars omitted. Re-run the tool if the full output is needed.]' -f [Environment]::NewLine, $omitted)
-                $newResp = @{}
-                foreach ($key in @($resp.Keys)) { $newResp[$key] = $resp[$key] }
-                $newResp[$longField] = $stub
-                $fr = @{ name = $part.functionResponse.name; response = $newResp }
-                if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) { $fr.id = [string]$part.functionResponse.id }
-                [void]$newParts.Add(@{ functionResponse = $fr })
-                $turnChanged = $true
-                $changed = $true
+            if ($doOffload) {
+                $shrunk = ConvertTo-GemmaOffloadedToolResponse -Response $part.functionResponse.response -KeepChars $keepChars
+                if ($shrunk.Changed) {
+                    $fr = @{ name = $part.functionResponse.name; response = $shrunk.Response }
+                    if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) { $fr.id = [string]$part.functionResponse.id }
+                    [void]$newParts.Add(@{ functionResponse = $fr })
+                    $turnChanged = $true
+                    $changed = $true
+                } else {
+                    [void]$newParts.Add($part)
+                }
             }
             else {
                 [void]$newParts.Add($part)
             }
+            $partIndex++
         }
-        if ($turnChanged) { $newContents.Add(@{ role = $turn.role; parts = @($newParts.ToArray()) }) }
+        if ($turnChanged) {
+            $projected = @{ role = $turn.role; parts = @($newParts.ToArray()) }
+            if ($null -ne $turn.openaiOutputItems) { $projected.openaiOutputItems = @($turn.openaiOutputItems) }
+            $newContents.Add($projected)
+        }
         else { $newContents.Add($turn) }
+        $turnIndex++
     }
     if (-not $changed) { return $ContentsObject }
     return @($newContents.ToArray())
@@ -468,8 +595,8 @@ function Build-GeminiPayload {
         }
     )
 
-    # Request-time tool-output bounding: older tool results become stubs.
-    $geminiContents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($geminiContents))
+    # Request-time tool-output bounding: prior turns are offloaded; current turn keeps the newest results.
+    $geminiContents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($geminiContents) -CurrentTurnStart $CurrentTurnStart)
 
     # Request-time image bounding: only current-turn images are sent inline.
     $geminiContents = @(ConvertTo-GemmaRequestContents -ContentsObject $geminiContents -CurrentTurnStart $CurrentTurnStart)

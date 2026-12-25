@@ -94,6 +94,38 @@ Choose the command tool that matches the requested runtime:
 - Combine independent commands when safe. Do not repeat a command after a successful result, and stop the current task immediately when the user declines or cancels an action.
 - Report the actual exit code and distinguish an application launching successfully from the requested work inside that application being completed.
 '@
+    'powershell-5.1-agent-skill' = @'
+SKILL: POWERSHELL AGENT EXECUTION & SCRIPTING
+Source Standards: Agent Skills Framework & PowerShell Automation Best Practices
+
+1. Shell & Environment Alignment
+- Default execution bridge: run_powershell (Windows PowerShell 5.1 / PowerShell 7).
+- Prefer native PowerShell cmdlets over POSIX/Linux wrappers (e.g. use Get-ChildItem instead of ls/dir where precision is needed, Select-String instead of grep, Invoke-RestMethod instead of curl).
+
+2. Encoding & File I/O Safety
+- Prevent mojibake and encoding corruption: always specify `-Encoding UTF8` when reading/writing files via Get-Content / Set-Content.
+- Always use `-LiteralPath` instead of `-Path` to prevent unintended wildcard/globbing expansion when paths contain square brackets `[]` or special characters.
+
+3. Compatibility & Version Guardrails (PS 5.1 Target)
+- Avoid PowerShell 7+ exclusive syntax when targeting Windows 7 / PS 5.1:
+  - No null-coalescing operators (`??`, `??=`)
+  - No ternary operators (`$a ? $b : $c`)
+  - No pipeline chains (`&&`, `||`)
+  - No `ForEach-Object -Parallel`
+
+4. Error Handling & Execution Discipline
+- Set strict error handling where appropriate (`$ErrorActionPreference = 'Stop'`).
+- Wrap risky operations in `try { ... } catch { ... }`.
+- Never execute blocking interactive prompts or infinite loops without exit criteria.
+- Check `$LASTEXITCODE` when invoking external processes (.exe tools).
+
+5. Token Economy & Context Bounding
+- Avoid dumping massive text logs or entire file contents into context.
+- Use pagination (`Select-Object -First N`, `Get-Content -Tail N`) or precise file inspection.
+
+Critical:
+- avoid starting/testing power shell script if it has tui, or not designed to run headless!
+'@
     'system-inspection' = @'
 SKILL: WINDOWS SYSTEM INSPECTION
 Use read-only Windows APIs and suitable inspection tools (PowerShell/CIM/network commands, CMD utilities, or installed tools) first. Do not change system state during diagnosis.

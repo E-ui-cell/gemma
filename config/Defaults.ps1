@@ -155,10 +155,11 @@ $MIRA_MAX_RETRY_AFTER_SECONDS = 900          # Bound provider-requested waits to
 $MIRA_MAX_TOOL_CALLS_PER_RESPONSE = 8
 $MIRA_MAX_TOOL_CALLS_PER_TURN = 16
 $MIRA_MAX_TOOL_OUTPUT_CHARS_PER_TURN = 24000
-# Request-time tool-output bounding: only the newest tool results are sent
-# verbatim; older ones are truncated to a stub in the request payload.
-$MIRA_TOOL_OUTPUT_KEEP_COUNT = 6            # newest tool results sent verbatim
-$MIRA_TOOL_OUTPUT_KEEP_CHARS = 2000         # truncation budget for older tool results
+# Tool-output offload: results from earlier user turns are stubbed in every
+# later request (and removed from history once that turn's answer is stored).
+# Inside the current turn only the newest results stay verbatim.
+$MIRA_TOOL_OUTPUT_KEEP_COUNT = 6            # newest CURRENT-turn tool results sent verbatim
+$MIRA_TOOL_OUTPUT_KEEP_CHARS = 2000         # stub size for offloaded tool results
 $MIRA_MAX_TOOL_ROUNDS = 32                  # max tool-call rounds per user turn before the model is forced to answer
 $MIRA_MAX_POWERSHELL_OUTPUT_CHARS = 20000
 $MIRA_MAX_COMMAND_OUTPUT_CHARS = 20000
