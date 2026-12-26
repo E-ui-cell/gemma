@@ -4284,10 +4284,9 @@ function Invoke-GemmaToolMemorySweep {
     if ($script:ToolMemorySwept) { return }
     $script:ToolMemorySwept = $true
     try {
-        if (-not (Test-Path -LiteralPath $MIRA_TOOL_MEMORY_DIR)) { return }
-        foreach ($oldFile in @(Get-ChildItem -LiteralPath $MIRA_TOOL_MEMORY_DIR -Filter 'tm_*.txt' -File -ErrorAction SilentlyContinue)) {
-            if ($oldFile.LastWriteTime -lt (Get-Date).AddHours(-24)) {
-                try { Remove-Item -LiteralPath $oldFile.FullName -Force -ErrorAction SilentlyContinue } catch {}
+        foreach ($key in @($script:ToolMemory.Keys)) {
+            if ($null -ne $script:ToolMemory[$key].created -and ((Get-Date) - $script:ToolMemory[$key].created).TotalHours -gt 24) {
+                $script:ToolMemory.Remove($key)
             }
         }
     } catch {}
@@ -4300,17 +4299,21 @@ function Save-GemmaToolOutput {
     $bytes = [Text.Encoding]::UTF8.GetByteCount($Output)
     if (-not $Force -and $bytes -le $MIRA_TOOL_MEMORY_MAX_BYTES) { return $null }
     try {
-        if (-not (Test-Path -LiteralPath $MIRA_TOOL_MEMORY_DIR)) {
-            [void](New-Item -ItemType Directory -Path $MIRA_TOOL_MEMORY_DIR -Force)
-        }
         $script:ToolMemoryCounter++
         $id = 'tm_' + $script:ToolMemoryCounter + '_' + (Get-Date -Format 'yyMMddHHmmss')
-        $file = Join-Path $MIRA_TOOL_MEMORY_DIR ($id + '_' + $Name + '.txt')
-        [IO.File]::WriteAllText($file, $Output, (New-Object System.Text.UTF8Encoding($false)))
-        $script:ToolMemory[$id] = @{ name=$Name; file=$file; bytes=$bytes; created=(Get-Date) }
+        
+        $rawBytes = [Text.Encoding]::UTF8.GetBytes($Output)
+        $ms = New-Object System.IO.MemoryStream
+        $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionLevel]::Optimal)
+        $gz.Write($rawBytes, 0, $rawBytes.Length)
+        $gz.Dispose()
+        $compressedData = $ms.ToArray()
+        $ms.Dispose()
+
+        $script:ToolMemory[$id] = @{ name=$Name; data=$compressedData; bytes=$bytes; created=(Get-Date) }
+        
         foreach ($key in @($script:ToolMemory.Keys)) {
             if (((Get-Date) - $script:ToolMemory[$key].created).TotalHours -gt 24) {
-                try { Remove-Item -LiteralPath $script:ToolMemory[$key].file -Force -ErrorAction SilentlyContinue } catch {}
                 $script:ToolMemory.Remove($key)
             }
         }
@@ -4318,14 +4321,14 @@ function Save-GemmaToolOutput {
         $keptTail = 2000
         $head = $Output.Substring(0, [Math]::Min($keptHead, $Output.Length))
         $tail = if ($Output.Length -gt ($keptHead + $keptTail)) { $Output.Substring($Output.Length - $keptTail) } else { '' }
-        $summary = "[Tool output too large for context ($bytes bytes). Full output saved to tool memory id '$id'.]`n" +
+        $summary = "[Tool output too large for context ($bytes bytes). Full output saved to RAM tool memory id '$id'.]`n" +
             "--- first $keptHead chars ---`n$head`n" +
             $(if ($tail) { "`n--- last $keptTail chars ---`n$tail" } else { '' }) +
             "`n`nUse get_tool_output with id '$id' to read a specific range of the full output."
-        Write-GemmaStreamText -Text "`n[Tool memory] $Name output ($([math]::Round($bytes/1KB)) KB) offloaded as '$id'`n" -Color 'DarkCyan'
+        Write-GemmaStreamText -Text "`n[RAM Tool Memory] $Name output ($([math]::Round($bytes/1KB)) KB, compressed to $([math]::Round($compressedData.Length/1KB)) KB) offloaded as '$id'`n" -Color 'DarkCyan'
         return $summary
     } catch {
-        Write-Host "[Tool memory] offload failed: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "[RAM Tool Memory] offload failed: $($_.Exception.Message)" -ForegroundColor Yellow
         return $null
     }
 }
@@ -4336,8 +4339,15 @@ function Get-GemmaToolOutput {
     $entry = $null
     foreach ($key in $script:ToolMemory.Keys) { if ($key -eq $Id) { $entry = $script:ToolMemory[$key]; break } }
     if ($null -eq $entry) { return @{ error = "Unknown tool memory id '$Id'. Use a previous id from a '[Tool output too large...]' summary." } }
-    if (-not (Test-Path -LiteralPath $entry.file)) { return @{ error = "Tool memory file for '$Id' no longer exists." } }
-    $full = [IO.File]::ReadAllText($entry.file)
+    try {
+        $msIn = New-Object System.IO.MemoryStream(,$entry.data)
+        $gzIn = New-Object System.IO.Compression.GZipStream($msIn, [System.IO.Compression.CompressionMode]::Decompress)
+        $sr = New-Object System.IO.StreamReader($gzIn, [System.Text.Encoding]::UTF8)
+        $full = $sr.ReadToEnd()
+        $sr.Dispose(); $gzIn.Dispose(); $msIn.Dispose()
+    } catch {
+        return @{ error = "Failed to decompress tool memory for '$Id'." }
+    }
     if ($Start -lt 0) { $Start = 0 }
     if ($Length -lt 1) { $Length = 1 }
     if ($Length -gt 64000) { $Length = 64000 }
