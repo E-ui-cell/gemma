@@ -6308,7 +6308,23 @@ while ($true) {
         try {
             $commandBlock = [scriptblock]::Create($commandToRun)
             $cmdOutput = & $commandBlock *>&1 | Out-String -Width $MIRA_POWERSHELL_OUTPUT_WIDTH
-            if (-not [string]::IsNullOrEmpty($cmdOutput.Trim())) { Write-Host $cmdOutput -ForegroundColor Gray }
+            $outLines = @($cmdOutput -split "\r?\n")
+            $cleanedLines = [System.Collections.Generic.List[string]]::new()
+            $skipNextBlank = $false
+            foreach ($ln in $outLines) {
+                if ($ln -match '^\s*Directory:\s*.*$') {
+                    $skipNextBlank = $true
+                    continue
+                }
+                if ($skipNextBlank -and [string]::IsNullOrWhiteSpace($ln)) {
+                    $skipNextBlank = $false
+                    continue
+                }
+                $skipNextBlank = $false
+                $cleanedLines.Add($ln)
+            }
+            $cmdOutput = ($cleanedLines -join "`n").Trim()
+            if (-not [string]::IsNullOrEmpty($cmdOutput)) { Write-Host $cmdOutput -ForegroundColor Gray }
         } catch {
             Write-Host "[Error]: $($_.Exception.Message)" -ForegroundColor Red
         }
