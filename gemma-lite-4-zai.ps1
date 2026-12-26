@@ -127,7 +127,7 @@ $MIRA_POWERSHELL_OUTPUT_WIDTH = 240
 $MIRA_SPINNER_INTERVAL_MS = 150
 $MIRA_DEFAULT_MIDTURN_MODE = 'queue'        # 'queue' (Enter queues, Ctrl+Enter steers) or 'steer'
 $MIRA_MAX_QUEUED_MESSAGES = 20              # FIFO queued prompt cap while agent is working
-$MIRA_CONSOLE_TITLE = (Get-Location).Path
+$MIRA_CONSOLE_TITLE = "GEMMA-CLI  $((Get-Location).Path)"
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
 $GEMINI_API_KEY = if (-not [string]::IsNullOrWhiteSpace(${env:GEMINI_API_KEY-TEST})) { ${env:GEMINI_API_KEY-TEST} } elseif (-not [string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) { $env:GEMINI_API_KEY } else { $env:GEMINI_API }
@@ -3813,7 +3813,7 @@ function Invoke-GemmaDirCommand {
     try {
         Set-Location -LiteralPath $target -ErrorAction Stop
         $script:PreviousDir = $oldDir
-        try { $Host.UI.RawUI.WindowTitle = (Get-Location).Path } catch {}
+        try { $Host.UI.RawUI.WindowTitle = "GEMMA-CLI  $((Get-Location).Path)" } catch {}
         Write-Host (Get-Location).Path -ForegroundColor Green
     } catch {
         Write-Host "[Could not change directory]: $($_.Exception.Message)" -ForegroundColor Red
