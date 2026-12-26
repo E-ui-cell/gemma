@@ -1,4 +1,4 @@
-﻿# Manual CLI arg parsing avoids [CmdletBinding()] positional binding traps
+# Manual CLI arg parsing avoids [CmdletBinding()] positional binding traps
 # (where word 2 became $ExplainCommand) and lets Explorer's legacy -Command
 # suffix reach Get-GemmaCliArgs instead of failing with NamedParameterNotFound.
 function Get-GemmaCliArgs {
@@ -4733,13 +4733,31 @@ function Get-GemFiles([string]$p) {
     } else {
         $x = Expand-GemmaUserPath $x
         if ($x.EndsWith('\') -or $x.EndsWith('/')) {
-            $dir = $x
+            $resolved = if ([IO.Path]::IsPathRooted($x)) { $x } else { Join-Path (Get-Location).Path $x }
+            if (Test-Path -LiteralPath $resolved -PathType Container) {
+                $dir = $resolved
+            } else {
+                $dir = $x
+            }
             $leaf = ''
         } else {
             try {
-                $dir = [IO.Path]::GetDirectoryName($x)
+                $parentDir = [IO.Path]::GetDirectoryName($x)
                 $leaf = [IO.Path]::GetFileName($x)
-            } catch { return @() }
+                if ([String]::IsNullOrEmpty($parentDir)) {
+                    $dir = (Get-Location).Path
+                } else {
+                    $resolved = if ([IO.Path]::IsPathRooted($parentDir)) { $parentDir } else { Join-Path (Get-Location).Path $parentDir }
+                    if (Test-Path -LiteralPath $resolved -PathType Container) {
+                        $dir = $resolved
+                    } else {
+                        $dir = $parentDir
+                    }
+                }
+            } catch {
+                $dir = (Get-Location).Path
+                $leaf = $x
+            }
             if ([String]::IsNullOrEmpty($dir)) { $dir = (Get-Location).Path }
         }
     }
