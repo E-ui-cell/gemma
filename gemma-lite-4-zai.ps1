@@ -5098,6 +5098,58 @@ function Get-GemmaEditorLayout {
     }
 }
 
+function Start-GemmaCompletionSession {
+    param(
+        [string]$BaseBuffer,
+        [string[]]$Items,
+        [string]$Typed,
+        [int]$UsableWidth,
+        [ref]$OutBuffer,
+        [ref]$OutCursor,
+        [ref]$EditorState
+    )
+    $m = @($Items)
+    if ($null -eq $m -or $m.Count -eq 0) {
+        [Console]::Beep(700, 60)
+        $EditorState.Value.hintLines = @()
+        return $false
+    }
+    if ($m.Count -eq 1) {
+        $OutBuffer.Value = $BaseBuffer + [string]$m[0]
+        $OutCursor.Value = $OutBuffer.Value.Length
+        $EditorState.Value.compActive = $false
+        $EditorState.Value.compItems = @()
+        $EditorState.Value.compBaseBuffer = ''
+        $EditorState.Value.compIndex = -1
+        $EditorState.Value.hintLines = @()
+        return $true
+    }
+
+    $common = Get-GemmaCommonPrefix -Items $m
+    $preservesQuery = ([string]::IsNullOrEmpty($Typed)) -or ($common.StartsWith($Typed, [StringComparison]::OrdinalIgnoreCase))
+    $EditorState.Value.compItems = @($m)
+    $EditorState.Value.compBaseBuffer = $BaseBuffer
+
+    if ($preservesQuery -and $common.Length -gt $Typed.Length) {
+        $OutBuffer.Value = $BaseBuffer + $common
+        $OutCursor.Value = $OutBuffer.Value.Length
+        $EditorState.Value.compActive = $true
+        $EditorState.Value.compIndex = -1
+        $EditorState.Value.hintLines = @(Format-GemmaHintRows -Items $m -Width $UsableWidth -MaxRows 4 -ActiveIndex -1)
+    } else {
+        $EditorState.Value.compActive = $true
+        $EditorState.Value.compIndex = 0
+        $OutBuffer.Value = $BaseBuffer + [string]$m[0]
+        $OutCursor.Value = $OutBuffer.Value.Length
+        $hint = New-Object System.Collections.Generic.List[string]
+        [void]$hint.Add(("[1/{0}] {1}" -f $m.Count, [string]$m[0]))
+        $rows = @(Format-GemmaHintRows -Items $m -Width $UsableWidth -MaxRows 3 -ActiveIndex 0)
+        foreach ($row in $rows) { [void]$hint.Add([string]$row) }
+        $EditorState.Value.hintLines = @($hint.ToArray())
+    }
+    return $true
+}
+
 function Read-GemLineConsole {
     param([string]$InitialText = '')
     $oldTreatControlCAsInput = [Console]::TreatControlCAsInput
@@ -5558,7 +5610,7 @@ function Read-GemLineConsole {
                 $usable = [Math]::Max(1, [Math]::Min([Console]::WindowWidth, [Console]::BufferWidth) - 1)
                 $isShiftTab = (($k.Modifiers -band [ConsoleModifiers]::Shift) -ne 0)
 
-                # /model candidate cycling (Tab / Shift+Tab) once a completion session is active.
+                # Candidate cycling (Tab / Shift+Tab) once any completion session is active.
                 if ($edState.compActive -and @($edState.compItems).Count -gt 0) {
                     $items = @($edState.compItems)
                     $n = $items.Count
@@ -5603,31 +5655,8 @@ function Read-GemLineConsole {
                         RedrawEditor $b $c
                     }
                     $m = @(Get-GemmaModelCompletions $typed)
-                    if ($m.Count -eq 1) {
-                        $b = '/model ' + [string]$m[0]; $c = $b.Length
-                        $edState.hintLines = @()
-                    } elseif ($m.Count -gt 1) {
-                        $common = Get-GemmaCommonPrefix -Items $m
-                        $preservesQuery = ([string]::IsNullOrEmpty($typed)) -or ($common.StartsWith($typed, [StringComparison]::OrdinalIgnoreCase))
-                        $edState.compItems = @($m)
-                        $edState.compBaseBuffer = '/model '
-                        if ($preservesQuery -and $common.Length -gt $typed.Length) {
-                            $b = '/model ' + $common
-                            $c = $b.Length
-                            $edState.compActive = $true
-                            $edState.compIndex = -1
-                            $edState.hintLines = @(Format-GemmaHintRows -Items $m -Width $usable -MaxRows 4 -ActiveIndex -1)
-                        } else {
-                            $edState.compActive = $true
-                            $edState.compIndex = 0
-                            $b = '/model ' + [string]$m[0]
-                            $c = $b.Length
-                            $hint = New-Object System.Collections.Generic.List[string]
-                            [void]$hint.Add(("[1/{0}] {1}" -f $m.Count, [string]$m[0]))
-                            $rows = @(Format-GemmaHintRows -Items $m -Width $usable -MaxRows 3 -ActiveIndex 0)
-                            foreach ($row in $rows) { [void]$hint.Add([string]$row) }
-                            $edState.hintLines = @($hint.ToArray())
-                        }
+                    if ($m.Count -gt 0) {
+                        [void](Start-GemmaCompletionSession -BaseBuffer '/model ' -Items $m -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     } else {
                         if ($typed -match '^([^:]+):') {
                             $tp = $matches[1].ToLowerInvariant()
@@ -5664,41 +5693,40 @@ function Read-GemLineConsole {
                 $edState.hintLines = @()
 
                 if ($b -match '^!(.*)$') {
-                    $m = @(Get-GemCommands $matches[1])
-                    if ($m.Count -eq 1) { $b = '!' + $m[0]; $c = $b.Length }
-                    elseif ($m.Count -gt 1) { $edState.hintLines = Format-GemmaHintRows -Items $m -Width $usable }
-                    else { [Console]::Beep(700, 60) }
+                    $typed = $matches[1]
+                    $m = @(Get-GemCommands $typed)
+                    [void](Start-GemmaCompletionSession -BaseBuffer '!' -Items $m -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
 
                 if ($b -match '^/[^/\s]*$') {
                     $m = @($script:GemCommands | Where-Object { $_.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) })
-                    if ($m.Count -eq 1) { $b = $m[0]; $c = $b.Length }
-                    elseif ($m.Count -gt 1) { $edState.hintLines = Format-GemmaHintRows -Items $m -Width $usable }
-                    else { [Console]::Beep(700, 60) }
+                    [void](Start-GemmaCompletionSession -BaseBuffer '' -Items $m -Typed $b -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
 
                 if ($b -match '^/skill\s+(\S*)$') {
-                    $m = @(Get-GemmaSkillCompletions $matches[1])
-                    if ($m.Count -eq 1) { $b = '/skill ' + $m[0]; $c = $b.Length }
-                    elseif ($m.Count -gt 1) { $edState.hintLines = Format-GemmaHintRows -Items $m -Width $usable }
-                    else { [Console]::Beep(700, 60) }
+                    $typed = $matches[1]
+                    $m = @(Get-GemmaSkillCompletions $typed)
+                    [void](Start-GemmaCompletionSession -BaseBuffer '/skill ' -Items $m -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
 
                 if ($b -match '^/queue\s+mode\s+(\S*)$') {
-                    $m = @(@('queue','steer') | Where-Object { $_.StartsWith($matches[1], [StringComparison]::OrdinalIgnoreCase) })
-                    if ($m.Count -eq 1) { $b = '/queue mode ' + $m[0]; $c = $b.Length }
-                    elseif ($m.Count -gt 1) { $edState.hintLines = Format-GemmaHintRows -Items $m -Width $usable }
-                    else { [Console]::Beep(700, 60) }
-                    RedrawEditor $b $c; continue
+                    $typed = $matches[1]
+                    $options = @('queue','steer')
+                    $m = @($options | Where-Object { $_.StartsWith($typed, [StringComparison]::OrdinalIgnoreCase) })
+                    [void](Start-GemmaCompletionSession -BaseBuffer '/queue mode ' -Items $m -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
+                    RedrawEditor $b $c
+                    continue
                 }
+
                 if ($b -match '^/(?:grounding|auth|effort|verbose|sse|context|queue)\s+(\S*)$') {
                     $cmdRoot = ($b -split '\s+', 2)[0]
+                    $typed = $matches[1]
                     $options = if ($cmdRoot -ieq '/grounding') { @('on','off','status') }
                                elseif ($cmdRoot -ieq '/effort') { @('off','minimal','low','medium','high','xhigh','max') }
                                elseif ($cmdRoot -ieq '/verbose') { @('on','off') }
@@ -5706,11 +5734,8 @@ function Read-GemLineConsole {
                                elseif ($cmdRoot -ieq '/context') { @('auto','reset') }
                                elseif ($cmdRoot -ieq '/queue') { @('list','add','run','steer','edit','rm','clear','mode') }
                                else { @('login','status','logout') }
-                    $head = $cmdRoot + ' '
-                    $m = @($options | Where-Object { $_.StartsWith($matches[1], [StringComparison]::OrdinalIgnoreCase) })
-                    if ($m.Count -eq 1) { $b = $head + $m[0]; $c = $b.Length }
-                    elseif ($m.Count -gt 1) { $edState.hintLines = Format-GemmaHintRows -Items $m -Width $usable }
-                    else { [Console]::Beep(700, 60) }
+                    $m = @($options | Where-Object { $_.StartsWith($typed, [StringComparison]::OrdinalIgnoreCase) })
+                    [void](Start-GemmaCompletionSession -BaseBuffer ($cmdRoot + ' ') -Items $m -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
@@ -5719,44 +5744,18 @@ function Read-GemLineConsole {
                     $typed = $matches[1]
                     $head = $b.Substring(0, $b.Length - $typed.Length)
                     $dirs = @(Get-GemDirectories $typed)
-                    if ($dirs.Count -eq 1) {
-                        $path = Get-GemmaPathCompletionText -typed $typed -Item $dirs[0] -AppendSeparator $true
-                        $b = $head + $path; $c = $b.Length
-                    } elseif ($dirs.Count -gt 1) {
-                        $show = @($dirs | ForEach-Object { $_.Name + '\' })
-                        $edState.hintLines = Format-GemmaHintRows -Items $show -Width $usable
-                    } else { [Console]::Beep(700, 60) }
+                    $show = @($dirs | ForEach-Object { $_.Name + '\' })
+                    [void](Start-GemmaCompletionSession -BaseBuffer $head -Items $show -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
 
-                if ($b -match '^/diff\s+(.*)$') {
-                    $tokenInfo = Split-GemmaLastPathToken $matches[1]
-                    $typed = [string]$tokenInfo.Token
-                    $head = $b.Substring(0, $b.Length - $typed.Length)
-                    $items = @(Get-GemFiles $typed)
-                    if ($items.Count -eq 1) {
-                        $path = Get-GemmaPathCompletionText -typed $typed -Item $items[0] -AppendSeparator ([bool]$items[0].PSIsContainer)
-                        $b = $head + $path; $c = $b.Length
-                    } elseif ($items.Count -gt 1) {
-                        $show = @($items | ForEach-Object { if ($_.PSIsContainer) { $_.Name + '\' } else { $_.Name } })
-                        $edState.hintLines = Format-GemmaHintRows -Items $show -Width $usable
-                    } else { [Console]::Beep(700, 60) }
-                    RedrawEditor $b $c
-                    continue
-                }
-
-                if ($b -match '^/(?:file|text|exportsession|loadsession)\s+(.*)$') {
+                if ($b -match '^/(?:diff|file|text|exportsession|loadsession)\s+(.*)$') {
                     $typed = $matches[1]
                     $head = $b.Substring(0, $b.Length - $typed.Length)
                     $items = @(Get-GemFiles $typed)
-                    if ($items.Count -eq 1) {
-                        $path = Get-GemmaPathCompletionText -typed $typed -Item $items[0] -AppendSeparator ([bool]$items[0].PSIsContainer)
-                        $b = $head + $path; $c = $b.Length
-                    } elseif ($items.Count -gt 1) {
-                        $show = @($items | ForEach-Object { if ($_.PSIsContainer) { $_.Name + '\' } else { $_.Name } })
-                        $edState.hintLines = Format-GemmaHintRows -Items $show -Width $usable
-                    } else { [Console]::Beep(700, 60) }
+                    $show = @($items | ForEach-Object { if ($_.PSIsContainer) { $_.Name + '\' } else { $_.Name } })
+                    [void](Start-GemmaCompletionSession -BaseBuffer $head -Items $show -Typed $typed -UsableWidth $usable -OutBuffer ([ref]$b) -OutCursor ([ref]$c) -EditorState ([ref]$edState))
                     RedrawEditor $b $c
                     continue
                 }
