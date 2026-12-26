@@ -1003,9 +1003,9 @@
 
                                 $httpRequest.Accept = 'text/event-stream'
 
-                                $httpRequest.Timeout = 31000
+                                $httpRequest.Timeout = 1980000
 
-                                $httpRequest.ReadWriteTimeout = 31000
+                                $httpRequest.ReadWriteTimeout = 1980000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -1450,7 +1450,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                             }
 
-                            try { $successResponse = Invoke-RestMethod -Uri $u -Method Post -Headers $keyHeaders -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 31 -ErrorAction Stop; return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru) }
+                            try { $successResponse = Invoke-RestMethod -Uri $u -Method Post -Headers $keyHeaders -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 1980 -ErrorAction Stop; return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru) }
 
                             catch {
 
@@ -1630,9 +1630,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                $httpRequest.Timeout = 31000
+                                $httpRequest.Timeout = 1980000
 
-                                $httpRequest.ReadWriteTimeout = 31000
+                                $httpRequest.ReadWriteTimeout = 1980000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -2286,9 +2286,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                     $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                    $httpRequest.Timeout = 31000
+                                    $httpRequest.Timeout = 1980000
 
-                                    $httpRequest.ReadWriteTimeout = 31000
+                                    $httpRequest.ReadWriteTimeout = 1980000
 
                                     $httpRequest.ContentLength = [long]$b.Length
 
@@ -2360,9 +2360,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                $httpRequest.Timeout = 31000
+                                $httpRequest.Timeout = 1980000
 
-                                $httpRequest.ReadWriteTimeout = 31000
+                                $httpRequest.ReadWriteTimeout = 1980000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -2738,7 +2738,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                     param($uri, $bodyBytes, $headers, $name)
 
-                    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 31 -ErrorAction Stop
+                    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 1980 -ErrorAction Stop
 
                 }
 
@@ -4289,5 +4289,6 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
         # Exit only this turn; the interactive CLI remains alive.
 
     }
+
 
 

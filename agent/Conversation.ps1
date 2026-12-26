@@ -877,19 +877,19 @@ function Invoke-GemmaSimpleCompletion {
     if ($usingOpenAI) {
         $keys = @(Get-GemmaOpenAIApiKeys); if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
         $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
-        $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 31 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 1980 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } elseif ($usingNvidia) {
         $keys = @(Get-GemmaNvidiaApiKeys); if ($keys.Count -eq 0) { throw "No NVIDIA API key configured." }
         $key = [string]$keys[[int]($script:MiraNvidiaApiKeyIndex % $keys.Count)]
-        $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 31 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 1980 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } else {
         $keys = @(Get-GeminiApiKeys); if ($keys.Count -eq 0) { throw "No Gemini API key configured." }
         $key = [string]$keys[[int]($script:MiraGeminiApiKeyIndex % $keys.Count)]
         $model = [string]$script:MODEL
         $uri = "https://generativelanguage.googleapis.com/v1beta/models/$($model):generateContent"
-        $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 31 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 1980 -ErrorAction Stop
         $cands = $resp.candidates; if ($null -eq $cands -or $cands.Count -eq 0) { throw "Gemini returned no candidates." }
         $text = ""; foreach ($part in @($cands[0].content.parts)) { if ($null -ne $part.text) { $text += [string]$part.text } }
         return $text
@@ -1189,3 +1189,4 @@ function Commit-GemmaInterruptedTurn {
 
     
 }
+
