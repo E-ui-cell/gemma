@@ -1,4 +1,4 @@
-﻿# GEMMA TUI THEME
+# GEMMA TUI THEME
 # OpenCode-inspired terminal presentation: wordmark, framed input, compact
 # status footer, slash-command help. Windows PowerShell 5.1 compatible.
 # This file only changes presentation; it does not alter agent behavior.
@@ -109,6 +109,7 @@ function Show-GemmaHelp {
         @('/save',                   'Save code blocks from the last reply'),
         @('/exportsession [name]',   'Write the conversation to JSON'),
         @('/loadsession <name>',     'Load a conversation from JSON'),
+        @('/resume',                 'Restore the last auto-saved session'),
         @('/agent [name]',           'Switch agent profile (default/airi/plan)'),
         @('/sysprompt [name]',       'Show or switch the system prompt'),
         @('/effort [low|medium|high]','Show or set request effort'),

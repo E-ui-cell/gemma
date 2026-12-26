@@ -1,4 +1,4 @@
-function Start-GemmaChatLoop {
+﻿function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
 # A single top-level guard so Ctrl+C (which .NET surfaces as a pipeline-stop or
@@ -72,11 +72,11 @@ while ($true) {
 
     if ($trimmedInput -eq "clear" -or $trimmedInput -eq ".clear") {
         $Contents.Clear()
-        Show-GemmaHome
+                Show-GemmaHome
         continue
     }
     if ($trimmedInput -eq "compact" -or $trimmedInput -eq ".compact" -or $trimmedInput.StartsWith(".compact ", [StringComparison]::OrdinalIgnoreCase) -or $trimmedInput.StartsWith("/compact", [StringComparison]::OrdinalIgnoreCase)) {
-        # /compact: summarize the conversation into a structured checkpoint and
+        # /compact: summarize the conversation into a structured summary and
         # keep only the most recent turns verbatim (OpenCode-style compaction).
         $keepArg = 6
         $rest = ""
@@ -487,7 +487,7 @@ while ($true) {
     # One-shot mode never sends any previously loaded or accumulated history.
     if ($script:NoSession) { $Contents.Clear() }
 
-    # Snapshot the conversation before this turn.
+        # Snapshot the conversation before this turn.
     $turnStartCount = $Contents.Count
     $userTurn = @{ role = "user"; parts = $userParts }
     [void]$Contents.Add($userTurn)
@@ -497,24 +497,19 @@ while ($true) {
         . (Join-Path $PSScriptRoot 'Turn.ps1')
     }
     finally {
-        # Keep this turn, including tool rounds, only until its response completes.
         if ($script:NoSession) { $Contents.Clear() }
     }
 
 }
 }
 catch [System.Management.Automation.PipelineStoppedException] {
-    # Ctrl+C stopped the pipeline: leave the loop quietly.
     Write-Host "`n[Stopped.]" -ForegroundColor Yellow
 }
 catch [System.Threading.ThreadAbortException] {
-    # Ctrl+C aborted a blocking request/runspace operation.
     [System.Threading.Thread]::ResetAbort()
     Write-Host "`n[Stopped.]" -ForegroundColor Yellow
 }
 catch {
-    # Any other termination (console Ctrl+C host shutdown, disposed runspace,
-    # etc.) is reported once and the process exits instead of crashing.
     $msg = $_.Exception.Message
     if (-not [string]::IsNullOrWhiteSpace($msg)) {
         Write-Host "`n[Session ended]: $msg" -ForegroundColor Yellow

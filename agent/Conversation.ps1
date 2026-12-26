@@ -1,4 +1,4 @@
-function Get-GemmaEffortResolution {
+﻿function Get-GemmaEffortResolution {
     param(
         [ValidateSet('openai','gemini','antigravity','nvidia')][string]$Provider = $script:Provider,
         [string]$Model = $script:MODEL,
@@ -668,10 +668,15 @@ function ConvertTo-GemmaBoundedToolOutputs {
                 if ($seen -lt $cutFrom) {
                     $resp = $part.functionResponse.response
                     if ($resp -is [System.Collections.IDictionary]) {
-                        foreach ($key in @('output','result','error','research','chunk')) {
-                            if ($resp.Contains($key)) {
-                                $val = [string]$resp[$key]
-                                if ($val.Length -gt $keepChars) { $truncate = $true; $longField = $key; break }
+                        # Already-offloaded results carry a recall id; never re-stub
+                        # them (the stub IS the pointer back to the session store).
+                        $alreadyOffloaded = ($resp.Contains('offloaded_id') -and -not [string]::IsNullOrWhiteSpace([string]$resp['offloaded_id']))
+                        if (-not $alreadyOffloaded) {
+                            foreach ($key in @('output','result','error','research','chunk')) {
+                                if ($resp.Contains($key)) {
+                                    $val = [string]$resp[$key]
+                                    if ($val.Length -gt $keepChars) { $truncate = $true; $longField = $key; break }
+                                }
                             }
                         }
                     }
@@ -872,19 +877,19 @@ function Invoke-GemmaSimpleCompletion {
     if ($usingOpenAI) {
         $keys = @(Get-GemmaOpenAIApiKeys); if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
         $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
-        $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 31 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } elseif ($usingNvidia) {
         $keys = @(Get-GemmaNvidiaApiKeys); if ($keys.Count -eq 0) { throw "No NVIDIA API key configured." }
         $key = [string]$keys[[int]($script:MiraNvidiaApiKeyIndex % $keys.Count)]
-        $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 31 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } else {
         $keys = @(Get-GeminiApiKeys); if ($keys.Count -eq 0) { throw "No Gemini API key configured." }
         $key = [string]$keys[[int]($script:MiraGeminiApiKeyIndex % $keys.Count)]
         $model = [string]$script:MODEL
         $uri = "https://generativelanguage.googleapis.com/v1beta/models/$($model):generateContent"
-        $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 180 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 31 -ErrorAction Stop
         $cands = $resp.candidates; if ($null -eq $cands -or $cands.Count -eq 0) { throw "Gemini returned no candidates." }
         $text = ""; foreach ($part in @($cands[0].content.parts)) { if ($null -ne $part.text) { $text += [string]$part.text } }
         return $text
@@ -938,6 +943,7 @@ function Invoke-GemmaCompact {
     return [pscustomobject]@{ Changed = $true; Message = $msg; Summary = [string]$summary }
 }
 
+# ==========================================================================
 function Rollback-MiraTurn {
     param(
         [System.Collections.ArrayList]$History,
@@ -947,4 +953,239 @@ function Rollback-MiraTurn {
     while ($History.Count -gt $StartCount) {
         $History.RemoveAt($History.Count - 1)
     }
+}
+
+function ConvertTo-GemmaTurnHashtable {
+    param([object]$Turn)
+    if ($null -eq $Turn) { return $null }
+
+    $role = [string]$Turn.role
+    if ([string]::IsNullOrWhiteSpace($role)) { $role = 'user' }
+    if ($role -ieq 'assistant') { $role = 'model' }
+
+    $parts = @(
+        foreach ($part in @($Turn.parts)) {
+            if ($part -is [string]) { @{ text = [string]$part } }
+            elseif ($null -ne $part) { $part }
+        }
+    )
+
+    $ht = @{ role = $role; parts = @($parts) }
+    if ($null -ne $Turn.PSObject.Properties['id'] -and $null -ne $Turn.id) {
+        $ht.id = [string]$Turn.id
+    }
+    if ($null -ne $Turn.PSObject.Properties['openaiOutputItems'] -and $null -ne $Turn.openaiOutputItems) {
+        $ht.openaiOutputItems = @($Turn.openaiOutputItems)
+    }
+    return $ht
+}
+
+function New-GemmaTurnLedger {
+    return [pscustomobject]@{
+        TurnId          = ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        StartedAt       = (Get-Date).ToString('o')
+        Step            = 0
+        Status          = 'running'
+        CompletedTools  = New-Object System.Collections.ArrayList
+        PendingCalls    = New-Object System.Collections.ArrayList
+        PartialBuilder  = New-Object System.Text.StringBuilder
+        ThoughtBuilder  = New-Object System.Text.StringBuilder
+        LastError       = $null
+    }
+}
+
+function Reset-GemmaTurnLedgerStep {
+    param($Ledger, [int]$Step)
+    if ($null -eq $Ledger) { return }
+    $Ledger.Step = $Step
+    $Ledger.PendingCalls.Clear()
+    [void]$Ledger.PartialBuilder.Clear()
+    [void]$Ledger.ThoughtBuilder.Clear()
+}
+
+function Format-GemmaCompletedToolsSummary {
+    param($Ledger, [int]$MaxItems = 12)
+    if ($null -eq $Ledger -or $Ledger.CompletedTools.Count -eq 0) { return '' }
+    $items = @($Ledger.CompletedTools)
+    $start = [Math]::Max(0, $items.Count - $MaxItems)
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($start -gt 0) {
+        [void]$lines.Add(('- ... ({0} earlier tool call(s) omitted)' -f $start))
+    }
+    for ($i = $start; $i -lt $items.Count; $i++) {
+        $t = $items[$i]
+        $status = if ($t.ok) { 'ok' } else { 'error' }
+        $extra = if ($t.offloadId) { " [offload=$($t.offloadId)]" } else { '' }
+        [void]$lines.Add(('- step {0}: {1}({2}) -> {3}{4}: {5}' -f $t.step, $t.name, $t.argsPreview, $status, $extra, $t.summary))
+    }
+    return ($lines -join [char]10)
+}
+
+function Format-GemmaPartialForNote {
+    param([string]$Text, [int]$InlineLimit = 4000)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $trimmed = $Text.Trim()
+    if ($trimmed.Length -le $InlineLimit) { return $trimmed }
+
+    $offloadNote = ''
+    if (Get-Command Save-GemmaToolOutputOffload -ErrorAction SilentlyContinue) {
+        try {
+            $id = Save-GemmaToolOutputOffload -Text $trimmed
+            $offloadNote = (" [full partial saved as id={0}; {1} chars; use recall_tool_output]" -f $id, $trimmed.Length)
+        } catch {}
+    }
+    $half = [int]($InlineLimit / 2)
+    return ($trimmed.Substring(0, $half) + "`n... [truncated" + $offloadNote + "] ...`n" + $trimmed.Substring($trimmed.Length - $half))
+}
+
+function Repair-GemmaHistoryPairing {
+    param([System.Collections.ArrayList]$History)
+    if ($null -eq $History -or $History.Count -eq 0) { return 0 }
+    $repaired = 0
+
+    for ($i = 0; $i -lt $History.Count; $i++) {
+        $turn = $History[$i]
+        if ($null -eq $turn -or [string]$turn.role -ne 'model') { continue }
+
+        $calls = @($turn.parts | Where-Object { $null -ne $_ -and $null -ne $_.functionCall } | ForEach-Object { $_.functionCall })
+        if ($calls.Count -eq 0) { continue }
+
+        $next = if ($i + 1 -lt $History.Count) { $History[$i + 1] } else { $null }
+        $existingIds = @{}
+        $existingNames = @{}
+        if ($null -ne $next -and [string]$next.role -eq 'user') {
+            foreach ($p in @($next.parts)) {
+                if ($null -ne $p -and $null -ne $p.functionResponse) {
+                    $fr = $p.functionResponse
+                    if ($null -ne $fr.id -and -not [string]::IsNullOrEmpty([string]$fr.id)) {
+                        $existingIds[[string]$fr.id] = $true
+                    } else {
+                        $existingNames[[string]$fr.name] = $true
+                    }
+                }
+            }
+        }
+
+        $missing = New-Object System.Collections.ArrayList
+        foreach ($call in $calls) {
+            $cid = if ($null -ne $call.id) { [string]$call.id } else { '' }
+            $cname = [string]$call.name
+            $matched = ($cid -ne '' -and $existingIds.ContainsKey($cid)) -or ($cid -eq '' -and $existingNames.ContainsKey($cname))
+            if (-not $matched) {
+                $fr = @{
+                    name     = $cname
+                    response = @{
+                        interrupted = $true
+                        error       = 'Tool call was interrupted before its result was recorded. Inspect current state before retrying.'
+                    }
+                }
+                if ($cid -ne '') { $fr.id = $cid }
+                [void]$missing.Add(@{ functionResponse = $fr })
+            }
+        }
+
+        if ($missing.Count -gt 0) {
+            if ($null -ne $next -and [string]$next.role -eq 'user') {
+                $next.parts = @(@($next.parts) + @($missing.ToArray()))
+            } else {
+                $History.Insert($i + 1, @{ role = 'user'; parts = @($missing.ToArray()) })
+            }
+            $repaired += $missing.Count
+        }
+    }
+
+    return $repaired
+}
+
+function Commit-GemmaInterruptedTurn {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.ArrayList]$History,
+        $Ledger,
+        [string]$Reason = 'failed',
+        [string]$ErrorMessage = '',
+        [string]$PartialText = '',
+        [string]$ThoughtText = '',
+        [object[]]$CompletedBatchResponses = @()
+    )
+
+    if ($null -ne $Ledger) {
+        $Ledger.Status = $Reason
+        $Ledger.LastError = $ErrorMessage
+        if ([string]::IsNullOrEmpty($PartialText) -and $Ledger.PartialBuilder.Length -gt 0) {
+            $PartialText = $Ledger.PartialBuilder.ToString()
+        }
+        if ([string]::IsNullOrEmpty($ThoughtText) -and $Ledger.ThoughtBuilder.Length -gt 0) {
+            $ThoughtText = $Ledger.ThoughtBuilder.ToString()
+        }
+    }
+
+    $noteLines = New-Object System.Collections.Generic.List[string]
+    $label = if ($Reason -eq 'cancelled') { 'cancelled by user' } else { 'failed' }
+    $errTail = $ErrorMessage
+    if ($errTail.Length -gt 400) { $errTail = $errTail.Substring(0, 400) + ' ...' }
+    if (-not [string]::IsNullOrWhiteSpace($errTail)) {
+        [void]$noteLines.Add("[interrupted turn - $label] $errTail")
+    } else {
+        [void]$noteLines.Add("[interrupted turn - $label]")
+    }
+
+    $toolsSummary = Format-GemmaCompletedToolsSummary -Ledger $Ledger
+    if (-not [string]::IsNullOrWhiteSpace($toolsSummary)) {
+        [void]$noteLines.Add("Tools already completed in this turn (do not repeat blindly):`n$toolsSummary")
+    }
+
+    $partialFormatted = Format-GemmaPartialForNote -Text $PartialText -InlineLimit 4000
+    if (-not [string]::IsNullOrWhiteSpace($partialFormatted)) {
+        [void]$noteLines.Add("Partial response emitted before interruption:`n$partialFormatted")
+    } elseif (-not [string]::IsNullOrWhiteSpace($ThoughtText)) {
+        $thoughtFormatted = Format-GemmaPartialForNote -Text $ThoughtText -InlineLimit 1200
+        [void]$noteLines.Add("Partial reasoning before interruption:`n$thoughtFormatted")
+    }
+
+    [void]$noteLines.Add('Continue from this state when the user replies. No further tool results were produced after this point.')
+    $notePart = @{ text = ($noteLines -join "`n`n") }
+
+    $last = if ($History.Count -gt 0) { $History[$History.Count - 1] } else { $null }
+    $lastHasCalls = ($null -ne $last -and [string]$last.role -eq 'model' -and
+        @($last.parts | Where-Object { $null -ne $_ -and $null -ne $_.functionCall }).Count -gt 0)
+
+    if ($lastHasCalls) {
+        $batchParts = New-Object System.Collections.ArrayList
+        $doneById = @{}
+        $doneByName = @{}
+        foreach ($fr in @($CompletedBatchResponses)) {
+            if ($null -eq $fr) { continue }
+            [void]$batchParts.Add(@{ functionResponse = $fr })
+            if ($null -ne $fr.id -and -not [string]::IsNullOrEmpty([string]$fr.id)) {
+                $doneById[[string]$fr.id] = $true
+            } else {
+                $doneByName[[string]$fr.name] = $true
+            }
+        }
+        $calls = @($last.parts | Where-Object { $null -ne $_ -and $null -ne $_.functionCall } | ForEach-Object { $_.functionCall })
+        foreach ($call in $calls) {
+            $cid = if ($null -ne $call.id) { [string]$call.id } else { '' }
+            $cname = [string]$call.name
+            $done = ($cid -ne '' -and $doneById.ContainsKey($cid)) -or ($cid -eq '' -and $doneByName.ContainsKey($cname))
+            if (-not $done) {
+                $fr = @{
+                    name     = $cname
+                    response = @{
+                        interrupted = $true
+                        error       = "Interrupted ($label) before this tool finished: $errTail"
+                    }
+                }
+                if ($cid -ne '') { $fr.id = $cid }
+                [void]$batchParts.Add(@{ functionResponse = $fr })
+            }
+        }
+        [void]$batchParts.Add($notePart)
+        [void]$History.Add(@{ role = 'user'; parts = @($batchParts.ToArray()) })
+    } elseif ($null -ne $last -and [string]$last.role -eq 'model') {
+        $last.parts = @(@($last.parts) + @($notePart))
+    } else {
+        [void]$History.Add(@{ role = 'model'; parts = @($notePart) })
+    }
+
+    
 }

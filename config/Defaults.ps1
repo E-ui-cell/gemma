@@ -69,6 +69,12 @@ $MIRA_MEDIA_MAX_COUNT     = 8                 # keep at most this many inline im
 # to a small stub at request time so long tool loops cannot eat the window.
 $MIRA_TOOL_OUTPUT_KEEP_COUNT = 6             # newest tool results sent verbatim
 $MIRA_TOOL_OUTPUT_KEEP_CHARS = 2000          # truncation budget for older tool results
+# Tool-output offload store (session-only, never written to disk): huge
+# tool results are kept in memory under an id; history carries a stub and the
+# model can pull the full text back with the recall_tool_output tool.
+$MIRA_TOOL_OFFLOAD_CHARS = 4000              # tool outputs above this size are offloaded to the store
+$MIRA_TOOL_OUTPUT_DEDUP = $true              # identical repeated tool calls return the cached result
+$MIRA_TOOL_REPEAT_LIMIT = 3                  # same tool+args repeated this many times => loop guard fires
 # Headroom below the model context window, modeled on Cline's compaction
 # target ratio: proactive trimming stops at this fraction of the window so
 # a small estimate error does not bounce straight into a context overflow.
@@ -94,7 +100,7 @@ $MIRA_NVIDIA_MAX_TOKENS = $null
 #
 # Optionally, list a token limit per model (or per provider) to ALSO trim
 # proactively before the first failed request (saves a wasted round-trip):
-#   $MIRA_CONTEXT_TOKENS = @{ 'qwen/qwen4-35b-a3b' = 32000; nvidia = 100000 }
+#   $MIRA_CONTEXT_TOKENS = @{ 'qwen/qwen4-35b-a3b' = 32000; nvidia = 4000000 }
 # Model keys win over provider keys. Empty (default) = react-only.
 $MIRA_CONTEXT_TOKENS = @{
 }

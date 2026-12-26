@@ -293,16 +293,42 @@ function Get-AntigravityModels {
 
 function Invoke-GemmaAuthCommand {
     param([string]$Argument = '')
-    $action = $Argument.Trim().ToLowerInvariant()
-    if ($action -eq 'login') {
+    $trimmed = $Argument.Trim()
+    $parts = @($trimmed -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $action = if ($parts.Count -gt 0) { [string]$parts[0] } else { '' }
+    $actionLower = $action.ToLowerInvariant()
+
+    if ($actionLower -eq 'login') {
         try { Invoke-AntigravityLogin } catch { Write-Host "`n[OAuth login failed]: $($_.Exception.Message)" -ForegroundColor Red }
         return
     }
-    if ($action -eq 'logout') {
+    if ($actionLower -eq 'logout') {
         try { Invoke-AntigravityLogout } catch { Write-Host "`n[OAuth logout failed]: $($_.Exception.Message)" -ForegroundColor Red }
         return
     }
-    if ($action -eq 'status' -or [string]::IsNullOrWhiteSpace($action)) {
+    if ($actionLower -eq 'round-robin') {
+        if ($parts.Count -gt 1) {
+            $prov = [string]$parts[1]
+            $provLower = $prov.ToLowerInvariant()
+            if ($provLower -in @('gemini','nvidia','groq')) {
+                $newKeys = @($parts | Select-Object -Skip 2 | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $state = Get-GemmaRoundRobinState
+                if ($newKeys.Count -gt 0) {
+                    $state.providers[$provLower] = $newKeys
+                    $state.indices[$provLower] = 0
+                    Save-GemmaRoundRobinState -State $state
+                    Write-Host "`n[Round-Robin]: Updated $provLower key pool with $($newKeys.Count) key(s)." -ForegroundColor Green
+                } else {
+                    Write-Host "`n[Round-Robin]: No keys provided for $provLower." -ForegroundColor Yellow
+                }
+            } else {
+                Write-Host "`n[Round-Robin error]: Provider must be gemini, nvidia, or groq." -ForegroundColor Red
+            }
+        }
+        Show-GemmaRoundRobinStatus
+        return
+    }
+    if ($actionLower -eq 'status' -or [string]::IsNullOrWhiteSpace($actionLower)) {
         $path = Get-AntigravityTokenPath
         if (Test-Path -LiteralPath $path) {
             try {
@@ -315,11 +341,11 @@ function Invoke-GemmaAuthCommand {
             Write-Host "`nGoogle Antigravity: not signed in" -ForegroundColor Yellow
             Write-Host 'Run .auth login to connect.' -ForegroundColor DarkGray
         }
+        Show-GemmaRoundRobinStatus
         return
     }
-    Write-Host 'Usage: .auth login | .auth status | .auth logout' -ForegroundColor Yellow
+    Write-Host 'Usage: .auth login | .auth status | .auth logout | .auth round-robin [gemini|nvidia|groq] [keys...]' -ForegroundColor Yellow
 }
-
 function Get-GemmaSearchModelCandidates {
     param([string]$PreferredModel = $MIRA_SEARCH_MODEL)
 

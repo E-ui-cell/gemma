@@ -1,5 +1,7 @@
-function Get-GeminiApiKeys {
-    # Return only the explicit candidates configured in Defaults.ps1.
+﻿function Get-GeminiApiKeys {
+    if (Get-Command Get-GemmaActiveApiKeys -ErrorAction SilentlyContinue) {
+        return @(Get-GemmaActiveApiKeys -Provider 'gemini' -FallbackEnvKeys $script:GeminiApiKeys)
+    }
     return @($script:GeminiApiKeys)
 }
 
@@ -40,4 +42,5 @@ function Get-GeminiModels {
     } while (-not [string]::IsNullOrWhiteSpace($pageToken))
     return $allModels.ToArray()
 }
+
 

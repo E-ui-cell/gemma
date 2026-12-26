@@ -1,8 +1,10 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # OpenAI provider: Responses API for gpt-6-luna; Chat Completions for other models. No SDK dependency.
 
 function Get-GemmaOpenAIApiKeys {
-    # Return only the explicit candidates configured in Defaults.ps1.
+    if (Get-Command Get-GemmaActiveApiKeys -ErrorAction SilentlyContinue) {
+        return @(Get-GemmaActiveApiKeys -Provider 'openai' -FallbackEnvKeys $script:OpenAIApiKeys)
+    }
     return @($script:OpenAIApiKeys)
 }
 
@@ -440,3 +442,4 @@ function Format-GemmaOpenAIWebCitations {
     if ($lines.Count -eq 0) { return '' }
     return ('Sources:' + [Environment]::NewLine + [string]::Join([Environment]::NewLine, $lines.ToArray()))
 }
+

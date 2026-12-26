@@ -122,10 +122,6 @@ function Write-GemmaStatusLite {
                 if (Get-Command Get-GeminiApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GeminiApiKeys) }
                 $keyIndexValue = $script:MiraGeminiApiKeyIndex
             }
-            'antigravity' {
-                if (Get-Command Get-GeminiApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GeminiApiKeys) }
-                $keyIndexValue = $script:MiraGeminiApiKeyIndex
-            }
             'openai' {
                 if (Get-Command Get-GemmaOpenAIApiKeys -ErrorAction SilentlyContinue) { $keyList = @(Get-GemmaOpenAIApiKeys) }
                 $keyIndexValue = $script:MiraOpenAIApiKeyIndex
@@ -1075,7 +1071,7 @@ function Read-GemLineConsole {
             }
             elseif ($b -match '^\.(grounding|auth|effort)\s+(\S*)$') {
                 $head = '.' + $matches[1] + ' '
-                $options = if ($matches[1] -eq 'grounding') { @('on','off','status') } elseif ($matches[1] -eq 'effort') { @('low','medium','high') } else { @('login','status','logout') }
+                $options = Get-GemmaCommandOptions -Command $matches[1]
                 foreach ($item in @($options | Where-Object { $_.StartsWith($matches[2],[StringComparison]::OrdinalIgnoreCase) })) {
                     $candidateBuffers += ($head + $item); $candidateLabels += $item
                 }
@@ -1188,5 +1184,16 @@ function Read-GemLineFallback {
         try { [Console]::TreatControlCAsInput = $false } catch {}
         Write-Host "[Console input fallback] $($_.Exception.Message)" -ForegroundColor Yellow
         return Read-Host (Get-GemmaPromptText)
+    }
+}
+
+
+function Get-GemmaCommandOptions {
+    param([string]$Command)
+    switch ($Command) {
+        'auth'      { return @('login', 'status', 'logout') }
+        'grounding' { return @('on', 'off', 'status') }
+        'effort'    { return @('low', 'medium', 'high') }
+        default     { return @() }
     }
 }

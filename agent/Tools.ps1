@@ -1,4 +1,4 @@
-function Invoke-GemmaScreenshotTool {
+﻿function Invoke-GemmaScreenshotTool {
     param([int]$Width = 0, [int]$Height = 0, [int]$X = 0, [int]$Y = 0)
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
@@ -31,6 +31,17 @@ function Get-GemmaToolConfiguration {
     }
 
     $declarations = @(
+        @{
+            name = 'recall_tool_output'
+            description = 'Retrieve the full text of a previously offloaded tool result by its id (shown in stubs like [tool output offloaded id=TO3]). Use this only when you truly need the full older output; the newest tool results are already inline.'
+            parameters = @{
+                type = 'object'
+                properties = @{
+                    id = @{ type = 'string'; description = 'The offload id, e.g. TO3.' }
+                }
+                required = @('id')
+            }
+        },
         @{
             name = 'screenshot'
             description = 'Capture the screen and return the image so you can see it. Use this to verify that a compiled program, window, dialog, or UI actually renders and behaves correctly, or whenever you need to see the current display. Returns the screenshot inline for this step only; the image is not re-sent in later turns. Omit width/height/x/y to capture the full primary screen.'
@@ -133,6 +144,65 @@ function Get-GemmaToolConfiguration {
     }
 }
 
+# ============================================================================
+# Tool-output offload store, call dedup cache, and loop guard (session memory
+# only - nothing is ever written to disk).
+# ============================================================================
+function Reset-GemmaToolOutputStore {
+    $script:GemmaToolOutputStore = @{}
+    $script:GemmaToolOutputStoreCounter = 0
+    $script:GemmaToolCallDedup = @{}
+}
+
+function Get-GemmaToolOutputStore {
+    if ($null -eq $script:GemmaToolOutputStore) {
+        $script:GemmaToolOutputStore = @{}
+        $script:GemmaToolOutputStoreCounter = 0
+    }
+    return $script:GemmaToolOutputStore
+}
+
+function Save-GemmaToolOutputOffload {
+    param([Parameter(Mandatory = $true)][string]$Text)
+    $store = Get-GemmaToolOutputStore
+    $script:GemmaToolOutputStoreCounter = [int]$script:GemmaToolOutputStoreCounter + 1
+    $id = 'TO' + $script:GemmaToolOutputStoreCounter
+    $store[$id] = $Text
+    return $id
+}
+
+function Get-GemmaToolCallDedupCache {
+    if ($null -eq $script:GemmaToolCallDedup) {
+        $script:GemmaToolCallDedup = @{}
+    }
+    return $script:GemmaToolCallDedup
+}
+
+function Get-GemmaToolCallRepeatCount {
+    param([Parameter(Mandatory = $true)][string]$Signature)
+    if ($null -eq $script:GemmaToolCallRepeats) {
+        $script:GemmaToolCallRepeats = @{}
+    }
+    $count = 0
+    if ($script:GemmaToolCallRepeats.ContainsKey($Signature)) { $count = [int]$script:GemmaToolCallRepeats[$Signature] }
+    $count = $count + 1
+    $script:GemmaToolCallRepeats[$Signature] = $count
+    return $count
+}
+
+function New-GemmaToolCallSignature {
+    param([Parameter(Mandatory = $true)][object]$Call)
+    $name = [string]$Call.name
+    $argsJson = ''
+    try { $argsJson = ($Call.args | ConvertTo-Json -Depth 20 -Compress -ErrorAction Stop) } catch { $argsJson = [string]$Call.args }
+    return ($name + '|' + $argsJson)
+}
+
+function Reset-GemmaToolLoopState {
+    # Called at the start of each user turn so repeats never leak across turns.
+    $script:GemmaToolCallRepeats = @{}
+}
+
 function Invoke-GemmaToolCall {
     param([Parameter(Mandatory = $true)][object]$Call)
 
@@ -187,6 +257,14 @@ function Invoke-GemmaToolCall {
             } catch {
                 return @{ error = 'Web search failed. Do not claim that current information was verified. Error: ' + $_.Exception.Message }
             }
+        }
+        'recall_tool_output' {
+            $oid = [string]$Call.args.id
+            $store = Get-GemmaToolOutputStore
+            if ([string]::IsNullOrWhiteSpace($oid) -or -not $store.Contains($oid)) {
+                return @{ error = "No offloaded tool output with id '$oid'. Ids look like TO1, TO2, ...; see the stub markers in older tool results." }
+            }
+            return @{ output = [string]$store[$oid]; offloaded_id = $oid; recalled = $true }
         }
         default {
             return @{ error = "Unknown tool: $toolName" }

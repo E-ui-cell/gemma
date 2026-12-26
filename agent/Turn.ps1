@@ -1,4 +1,4 @@
-    $toolConfiguration = Get-GemmaToolConfiguration
+﻿    $toolConfiguration = Get-GemmaToolConfiguration
 
     $GeminiTools = $toolConfiguration.Tools
 
@@ -19,6 +19,9 @@
     $toolLoop = $true
 
     $toolRounds = 0
+
+    # Loop guard: repeat counts are per user turn, never across turns.
+    Reset-GemmaToolLoopState
 
     $maxToolRounds = $MIRA_MAX_TOOL_ROUNDS
 
@@ -307,6 +310,8 @@
             StreamEventType = ''
 
             ErrorMessage = ''
+
+            ErrorBody = ''
 
             ContextOverflow = $false
 
@@ -998,9 +1003,9 @@
 
                                 $httpRequest.Accept = 'text/event-stream'
 
-                                $httpRequest.Timeout = 180000
+                                $httpRequest.Timeout = 31000
 
-                                $httpRequest.ReadWriteTimeout = 180000
+                                $httpRequest.ReadWriteTimeout = 31000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -1445,7 +1450,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                             }
 
-                            try { $successResponse = Invoke-RestMethod -Uri $u -Method Post -Headers $keyHeaders -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 180 -ErrorAction Stop; return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru) }
+                            try { $successResponse = Invoke-RestMethod -Uri $u -Method Post -Headers $keyHeaders -ContentType 'application/json; charset=utf-8' -Body $b -TimeoutSec 31 -ErrorAction Stop; return ($successResponse | Add-Member -NotePropertyName _gemmaKeyIndex -NotePropertyValue $keyIndex -Force -PassThru) }
 
                             catch {
 
@@ -1625,9 +1630,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                $httpRequest.Timeout = 180000
+                                $httpRequest.Timeout = 31000
 
-                                $httpRequest.ReadWriteTimeout = 180000
+                                $httpRequest.ReadWriteTimeout = 31000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -2281,9 +2286,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                     $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                    $httpRequest.Timeout = 180000
+                                    $httpRequest.Timeout = 31000
 
-                                    $httpRequest.ReadWriteTimeout = 180000
+                                    $httpRequest.ReadWriteTimeout = 31000
 
                                     $httpRequest.ContentLength = [long]$b.Length
 
@@ -2355,9 +2360,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                 $httpRequest.Headers['Authorization'] = ('Bearer ' + [string]$keyPool[$keyIndex])
 
-                                $httpRequest.Timeout = 180000
+                                $httpRequest.Timeout = 31000
 
-                                $httpRequest.ReadWriteTimeout = 180000
+                                $httpRequest.ReadWriteTimeout = 31000
 
                                 $httpRequest.ContentLength = [long]$b.Length
 
@@ -2733,7 +2738,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                     param($uri, $bodyBytes, $headers, $name)
 
-                    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 180 -ErrorAction Stop
+                    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bodyBytes -TimeoutSec 31 -ErrorAction Stop
 
                 }
 
@@ -3193,18 +3198,16 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             if ($hasRunspaceError) {
 
-                if ($usingOpenAI -and $requestApiKeys.Count -gt 1 -and
-
-                    $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
-
-                    $script:MiraOpenAIApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
-
-                } elseif ($requestProviderName -eq 'gemini' -and $requestApiKeys.Count -gt 1 -and
-
-                    $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
-
-                    $script:MiraGeminiApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
-
+                # Rotate to the next key on EVERY failed turn, success or error path,
+                # for all key-based providers. Antigravity is OAuth-based and has no
+                # key pool, so it is never rotated. Advancing unconditionally (no
+                # KeySlotsTried gate) prevents hammering the same key after a
+                # single-key failure such as a transient 5xx.
+                if ($requestApiKeys.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
+                    $nextKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    if ($usingOpenAI) { $script:MiraOpenAIApiKeyIndex = $nextKeyIndex }
+                    elseif ($usingNvidia) { $script:MiraNvidiaApiKeyIndex = $nextKeyIndex }
+                    elseif ($requestProviderName -eq 'gemini') { $script:MiraGeminiApiKeyIndex = $nextKeyIndex }
                 }
 
                 Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode ([string]$requestStats.ErrorCode) -ErrorMessage ([string]$requestStats.ErrorMessage)
@@ -3603,6 +3606,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
+                # Rotate to the next key on every turn, success or error.
                 $script:MiraOpenAIApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
@@ -3625,6 +3629,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
+                # Rotate to the next key on every turn, success or error.
                 $script:MiraNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
@@ -3639,6 +3644,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
+                # Rotate to the next key on every turn, success or error.
                 $script:MiraGeminiApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
@@ -3834,7 +3840,39 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                     if ($lastStep) {
                         $toolResult = @{ error = 'Tools are disabled on the last step. Reply with your final answer.' }
                     } else {
-                        $toolResult = Invoke-GemmaToolCall -Call $call
+                        # Loop guard + dedup: identical tool calls (same name + args)
+                        # are answered from cache; exceeding MIRA_TOOL_REPEAT_LIMIT
+                        # fires a refusal instead of executing the same call forever.
+                        $callSignature = New-GemmaToolCallSignature -Call $call
+                        $repeatCount = Get-GemmaToolCallRepeatCount -Signature $callSignature
+                        $repeatLimit = [int]$MIRA_TOOL_REPEAT_LIMIT
+                        if ($repeatLimit -lt 1) { $repeatLimit = 1 }
+                        $dedupCache = Get-GemmaToolCallDedupCache
+                        if ($repeatCount -gt $repeatLimit) {
+                            $toolResult = @{ error = ('Loop guard: this exact tool call has been repeated {0} times in this turn. Stop repeating it; the result has not changed. Reply with your final answer or take a different action.' -f $repeatCount) }
+                        } elseif ([bool]$MIRA_TOOL_OUTPUT_DEDUP -and $repeatCount -gt 1 -and $dedupCache.ContainsKey($callSignature)) {
+                            $toolResult = $dedupCache[$callSignature]
+                        } else {
+                            $toolResult = Invoke-GemmaToolCall -Call $call
+                            $dedupCache[$callSignature] = $toolResult
+                        }
+                        # Offload: huge results live in the session store; the
+                        # history carries a stub the model can recall on demand.
+                        $offloadThreshold = [int]$MIRA_TOOL_OFFLOAD_CHARS
+                        if ($offloadThreshold -gt 0 -and $null -ne $toolResult) {
+                            $resultJson = ''
+                            try { $resultJson = ($toolResult | ConvertTo-Json -Depth 20 -Compress -ErrorAction Stop) } catch { $resultJson = [string]$toolResult }
+                            if ($resultJson.Length -gt $offloadThreshold) {
+                                $offloadId = Save-GemmaToolOutputOffload -Text $resultJson
+                                $preview = $resultJson
+                                if ($preview.Length -gt 50) { $preview = $preview.Substring(0, 50) + ' ...' }
+                                $toolResult = @{
+                                    offloaded = $true
+                                    offloaded_id = $offloadId
+                                    output = ('[tool output offloaded id={0}; {1} chars; use recall_tool_output with id={0} for the full text] {2}' -f $offloadId, $resultJson.Length, $preview)
+                                }
+                            }
+                        }
                     }
 
 
@@ -4220,9 +4258,29 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
     catch {
 
-        Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
-
+        # Commit an interrupted-turn note instead of rolling back to an empty turn.
+        # The next request then keeps the full context: what was asked, what tool
+        # work already ran, and that this round failed (so the LLM remembers the
+        # last turn instead of starting from a blank slate).
         $errMsg = $_.Exception.Message
+
+        $partial = ''
+        try { $partial = [string]$streamDisplayState.OutputText } catch {}
+
+        $noteParts = New-Object System.Collections.ArrayList
+        if (-not [string]::IsNullOrWhiteSpace($partial)) {
+            $trimmedPartial = $partial.Trim()
+            if ($trimmedPartial.Length -gt 1200) {
+                $keep = 600
+                $trimmedPartial = $trimmedPartial.Substring(0, $keep) + ' ... [truncated] ... ' + $trimmedPartial.Substring($trimmedPartial.Length - $keep)
+            }
+            [void]$noteParts.Add(@{ text = ('[interrupted turn] Partial response before the request failed:' + [char]10 + $trimmedPartial) })
+        }
+        $errTail = $errMsg
+        if ($errTail.Length -gt 400) { $errTail = $errTail.Substring(0, 400) + ' ...' }
+        [void]$noteParts.Add(@{ text = ('[interrupted turn] The request failed: ' + $errTail + ' No further tool results were produced after this point.') })
+
+        [void]$Contents.Add(@{ role = 'model'; parts = @($noteParts.ToArray()) })
 
         Write-Host "`n[API Failure]: $errMsg" -ForegroundColor Red
 
@@ -4231,4 +4289,5 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
         # Exit only this turn; the interactive CLI remains alive.
 
     }
+
 

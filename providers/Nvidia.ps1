@@ -3,7 +3,9 @@
 # Only free/chat-capable models from the NVIDIA integrate catalog are exposed.
 
 function Get-GemmaNvidiaApiKeys {
-    # Explicit candidates only.
+    if (Get-Command Get-GemmaActiveApiKeys -ErrorAction SilentlyContinue) {
+        return @(Get-GemmaActiveApiKeys -Provider 'nvidia' -FallbackEnvKeys $script:NvidiaApiKeys)
+    }
     return @($script:NvidiaApiKeys)
 }
 
@@ -345,3 +347,4 @@ function ConvertFrom-GemmaNvidiaChatResponse {
         nvidiaModel = [string]$Response.model
     }
 }
+
