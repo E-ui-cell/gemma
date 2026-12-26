@@ -6145,7 +6145,7 @@ while ($true) {
                     $parentDir = [System.IO.Path]::GetDirectoryName($fullPath)
                     if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) { [void](New-Item -ItemType Directory -Path $parentDir -Force -ErrorAction Stop) }
                     $sessionData = @{
-                        SessionName = "Mira"
+                        SessionName = [System.IO.Path]::GetFileNameWithoutExtension($fileName)
                         Contents    = @($Contents.ToArray())
                     }
                     $json = $sessionData | ConvertTo-Json -Depth 10
