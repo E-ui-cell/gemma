@@ -6306,8 +6306,9 @@ while ($true) {
         if ([string]::IsNullOrWhiteSpace($commandToRun)) { continue }
         Write-Host "`n[Executing local command: $commandToRun]" -ForegroundColor DarkYellow
         try {
-            $cmdOutput = Invoke-Expression $commandToRun 2>&1 | Out-String
-            if (-not [string]::IsNullOrEmpty($cmdOutput)) { Write-Host $cmdOutput -ForegroundColor Gray }
+            $commandBlock = [scriptblock]::Create($commandToRun)
+            $cmdOutput = & $commandBlock *>&1 | Out-String -Width $MIRA_POWERSHELL_OUTPUT_WIDTH
+            if (-not [string]::IsNullOrEmpty($cmdOutput.Trim())) { Write-Host $cmdOutput -ForegroundColor Gray }
         } catch {
             Write-Host "[Error]: $($_.Exception.Message)" -ForegroundColor Red
         }
