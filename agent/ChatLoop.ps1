@@ -1,4 +1,4 @@
-function Start-GemmaChatLoop {
+﻿function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
 while ($true) {
@@ -228,6 +228,7 @@ while ($true) {
         if (-not $sessionName) { $sessionName = Get-Date -Format 'yyMMddHHmm' }
         $fileName = if ($sessionName.EndsWith(".json")) { $sessionName } else { "$sessionName.json" }
 
+        if ($null -ne (Get-Command -Name Remove-GemmaConsumedImages -ErrorAction SilentlyContinue)) { [void](Remove-GemmaConsumedImages -History $Contents -FromIndex 0) }
         $sessionData = @{
             SessionName = "Mira" # <-- Change this to match your session name
             Contents    = $Contents
@@ -584,3 +585,4 @@ while ($true) {
 
 }
 }
+

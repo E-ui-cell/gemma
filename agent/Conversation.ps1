@@ -1,4 +1,4 @@
-function Get-GemmaGoogleBlockDiagnostic {
+﻿function Get-GemmaGoogleBlockDiagnostic {
     param([Parameter(Mandatory = $true)]$Response)
 
     $promptFeedback = $Response.promptFeedback
@@ -444,6 +444,34 @@ function Remove-GemmaConsumedToolOutputs {
         foreach ($part in @($turn.parts)) {
             if ($null -ne $part -and $null -ne $part.functionResponse) {
                 if ([string]$part.functionResponse.name -eq 'web_search') {
+                    $resp = $part.functionResponse.response
+                    if ($null -ne $resp) {
+                        $q = if ($resp -is [System.Collections.IDictionary]) { $resp['query'] } else { $resp.query }
+                        $sq = if ($resp -is [System.Collections.IDictionary]) { $resp['search_queries'] } else { $resp.search_queries }
+                        $res = if ($resp -is [System.Collections.IDictionary]) { [string]$resp['research'] } else { [string]$resp.research }
+                        
+                        # Keep query and compact summary/snippet (first 300 chars) to save tokens in history
+                        $keepSnippet = if (-not [string]::IsNullOrEmpty($res) -and $res.Length -gt 300) { $res.Substring(0, 300) + "
+[...research offloaded to save tokens...]" } else { $res }
+                        
+                        $shrunkResp = @{
+                            query = $q
+                            search_queries = $sq
+                            research = $keepSnippet
+                            offloaded = $true
+                        }
+                        if ($resp -is [System.Collections.IDictionary] -and $resp.Contains('sources')) { $shrunkResp.sources = $resp['sources'] }
+                        elseif ($null -ne $resp.sources) { $shrunkResp.sources = $resp.sources }
+
+                        $fr = @{ name = 'web_search'; response = $shrunkResp }
+                        if ($null -ne $part.functionResponse.id -and -not [string]::IsNullOrEmpty([string]$part.functionResponse.id)) {
+                            $fr.id = [string]$part.functionResponse.id
+                        }
+                        [void]$newParts.Add(@{ functionResponse = $fr })
+                        $changed = $true
+                        $offloaded++
+                        continue
+                    }
                     [void]$newParts.Add($part)
                     continue
                 }
@@ -468,9 +496,7 @@ function Remove-GemmaConsumedToolOutputs {
             $History[$i] = $newTurn
         }
     }
-    if ($offloaded -gt 0) {
-        Write-Host ("[context] offloaded {0} consumed tool result(s) (~{1} chars) from history; they will not be re-sent in full." -f $offloaded, $omittedChars) -ForegroundColor DarkCyan
-    }
+# Offloaded notification removed to keep console clean.
     return $offloaded
 }
 
@@ -1213,4 +1239,7 @@ function Invoke-GemmaHistoryCompaction {
     [void](Limit-GemmaHistory -History $History -LimitTokens $limit)
     return ($History.Count -ne $before)
 }
+
+
+
 

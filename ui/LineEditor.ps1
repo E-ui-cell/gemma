@@ -429,6 +429,14 @@ function Read-GemLineConsole {
             $lastYankLength = 0
         }
 
+                if ($k.Key -eq [ConsoleKey]::O -and $ctrl) {
+            $script:GemmaExpandToolOutput = -not [bool]$script:GemmaExpandToolOutput
+            $statusText = if ($script:GemmaExpandToolOutput) { 'EXPANDED' } else { 'COLLAPSED' }
+            Write-Host ("[Tool output view: $statusText]") -ForegroundColor Cyan
+            Redraw $b $b $c
+            continue
+        }
+
         if ($k.Key -eq [ConsoleKey]::C -and
             (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0)) {
             # Ctrl+C is a local interrupt: stop active audio, clear the input,
@@ -1244,3 +1252,4 @@ function Read-GemLineFallback {
         return Read-Host '   >'
     }
 }
+

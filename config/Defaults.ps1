@@ -335,6 +335,7 @@ $GeminiSafetySettings = @(
 $script:GoogleSearchGrounding = [bool]$MIRA_DEFAULT_GROUNDING
 $script:AgenticWebSearchEnabled = [bool]$MIRA_ENABLE_AGENTIC_WEB_SEARCH
 $script:VerboseOutput = [bool]$MIRA_DEFAULT_VERBOSE
+$script:GemmaExpandToolOutput = $false
 $script:StreamingMode = ([string]$MIRA_DEFAULT_STREAMING_MODE).Trim().ToLowerInvariant()
 if ($script:StreamingMode -notin @('off','line','delta')) { $script:StreamingMode = 'line' }
 $script:Provider = $MIRA_DEFAULT_PROVIDER
@@ -348,6 +349,7 @@ $script:AntigravityWebSearchModelIds = $null
 $script:AntigravityCapabilityProbeAttempted = $false
 $script:AntigravityValidationLinkOpened = $false
 $script:AntigravityProjects = @{}
+
 
 
 

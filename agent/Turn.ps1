@@ -1,4 +1,4 @@
-    $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
+﻿    $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
     $GeminiTools = $toolConfiguration.Tools
     $GeminiToolConfig = $toolConfiguration.ToolConfig
 
@@ -2183,10 +2183,31 @@
                             }
                         }
                         if (-not [string]::IsNullOrWhiteSpace($searchBody)) {
-                            Write-Host $searchBody -ForegroundColor Gray
+                            if ([bool]$script:GemmaExpandToolOutput) {
+                                Write-Host $searchBody -ForegroundColor Gray
+                            }
                         }
                     }
-                    Write-Host ("[Tool result] " + (Get-GemmaToolResultStatusText -ToolName $toolName -ToolResult $toolResult)) -ForegroundColor DarkGray
+                                        Write-Host ("[Tool result] " + (Get-GemmaToolResultStatusText -ToolName $toolName -ToolResult $toolResult)) -ForegroundColor DarkGray
+                    if ([bool]$script:GemmaExpandToolOutput) {
+                        $fullText = ''
+                        if ($toolResult -is [System.Collections.IDictionary]) {
+                            foreach ($k in @('output','result','error','stdout','stderr','content')) {
+                                if ($toolResult.Contains($k) -and -not [string]::IsNullOrEmpty([string]$toolResult[$k])) {
+                                    $fullText = [string]$toolResult[$k]
+                                    break
+                                }
+                            }
+                            if ([string]::IsNullOrEmpty($fullText)) {
+                                $fullText = ($toolResult | Out-String).Trim()
+                            }
+                        } elseif ($null -ne $toolResult) {
+                            $fullText = ($toolResult | Out-String).Trim()
+                        }
+                        if (-not [string]::IsNullOrEmpty($fullText)) {
+                            Write-Host $fullText -ForegroundColor Gray
+                        }
+                    }
 
                     # Gemini function_response.response must be a JSON object
                     # (google.protobuf.Struct), never a bare string or scalar.
@@ -2354,3 +2375,6 @@
         if ($script:OneShot) { $script:OneShotCompleted = $true }
         # Exit only this turn; the interactive CLI remains alive.
     }
+
+
+
