@@ -130,7 +130,7 @@ $MIRA_MAX_QUEUED_MESSAGES = 20              # FIFO queued prompt cap while agent
 $MIRA_CONSOLE_TITLE = 'GEMMA CLI'
 try { $Host.UI.RawUI.WindowTitle = $MIRA_CONSOLE_TITLE } catch {}
 
-$API_KEY = $env:GEMINI_API
+$GEMINI_API_KEY = if (-not [string]::IsNullOrWhiteSpace(${env:GEMINI_API_KEY-TEST})) { ${env:GEMINI_API_KEY-TEST} } elseif (-not [string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) { $env:GEMINI_API_KEY } else { $env:GEMINI_API }
 $ZAI_API_KEY = if (-not [string]::IsNullOrWhiteSpace($env:ZAI_API_KEY)) { $env:ZAI_API_KEY } else { $env:ZAI_API }
 $script:MODEL = $MIRA_DEFAULT_MODEL
 
@@ -307,7 +307,7 @@ function Get-GemmaZaiApiKeysCached {
 }
 
 function Test-GemmaAnyCredentialPresent {
-    if (-not [string]::IsNullOrWhiteSpace($API_KEY)) { return $true }
+    if (-not [string]::IsNullOrWhiteSpace($GEMINI_API_KEY)) { return $true }
     if (Test-Path -LiteralPath (Get-AntigravityTokenPath)) { return $true }
     if ((@(Get-GemmaZaiApiKeysCached)).Count -gt 0) { return $true }
     return ((@(Get-GemmaNvidiaKeysCached)).Count -gt 0)
@@ -351,8 +351,8 @@ function Get-GeminiModels {
     if ($script:Provider -eq 'antigravity') { return Get-AntigravityModels }
     if ($script:Provider -eq 'nvidia') { return Get-GemmaNvidiaModels }
     if ($script:Provider -eq 'zai') { return Get-GemmaZaiModels }
-    if ([string]::IsNullOrWhiteSpace($API_KEY)) {
-        throw "No Antigravity OAuth token or Gemini API key found. Run /auth login or set GEMINI_API."
+    if ([string]::IsNullOrWhiteSpace($GEMINI_API_KEY)) {
+        throw "No Antigravity OAuth token or Gemini API key found. Run /auth login or set GEMINI_API_KEY-TEST."
     }
     $allModels = New-Object 'System.Collections.Generic.List[object]'
     $pageToken = $null
@@ -360,7 +360,7 @@ function Get-GeminiModels {
     do {
         $uri = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
         if (-not [string]::IsNullOrWhiteSpace($pageToken)) { $uri += "&pageToken=$([uri]::EscapeDataString($pageToken))" }
-        $page = Invoke-RestMethod -Uri $uri -Method Get -Headers @{ "x-goog-api-key" = $API_KEY } -TimeoutSec 30 -ErrorAction Stop
+        $page = Invoke-RestMethod -Uri $uri -Method Get -Headers @{ "x-goog-api-key" = $GEMINI_API_KEY } -TimeoutSec 30 -ErrorAction Stop
         foreach ($item in @($page.models)) {
             if ($null -ne $item -and @($item.supportedGenerationMethods) -contains "generateContent") { [void]$allModels.Add($item) }
         }
@@ -386,7 +386,7 @@ function Get-GemmaModelProviderAvailable {
     $avail = $false
     switch ($key) {
         'antigravity' { $avail = [bool](Test-Path -LiteralPath (Get-AntigravityTokenPath)) }
-        'gemini'      { $avail = (-not [string]::IsNullOrWhiteSpace($API_KEY)) }
+        'gemini'      { $avail = (-not [string]::IsNullOrWhiteSpace($GEMINI_API_KEY)) }
         'nvidia'      { $avail = ((@(Get-GemmaNvidiaApiKeysCached)).Count -gt 0) }
         'zai'         { $avail = ((@(Get-GemmaZaiApiKeysCached)).Count -gt 0) }
         default       { return $false }
@@ -6646,11 +6646,11 @@ while ($true) {
                 $streamUrl = $url
                 $requestHeaders = @{ Authorization = "Bearer $($zaiKeys[0])" }
             } else {
-                if ([string]::IsNullOrWhiteSpace($API_KEY)) { throw "Gemini API key is not set. Set GEMINI_API." }
+                if ([string]::IsNullOrWhiteSpace($GEMINI_API_KEY)) { throw "Gemini API key is not set. Set GEMINI_API_KEY-TEST." }
                 $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
                 $url = "https://generativelanguage.googleapis.com/v1beta/models/$($script:MODEL):generateContent"
                 $streamUrl = "https://generativelanguage.googleapis.com/v1beta/models/$($script:MODEL):streamGenerateContent?alt=sse"
-                $requestHeaders = @{ "x-goog-api-key" = $API_KEY }
+                $requestHeaders = @{ "x-goog-api-key" = $GEMINI_API_KEY }
             }
 
             $response = $null
