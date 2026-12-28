@@ -150,7 +150,7 @@ function Get-GemmaApprovalDecision {
         }
 
         if ($useKeyReader) {
-            Write-Host ("`n[ASK] $Prompt  [A]pprove / [D]eny + stop (press a key, no Enter)" ) -ForegroundColor Yellow -NoNewline
+            Write-Host ("`n[ASK] $Prompt  [A]pprove / [W]rite (all) / [D]eny + stop (press a key, no Enter)" ) -ForegroundColor Yellow -NoNewline
             while ($true) {
                 $key = if ($null -ne $KeyReader) { & $KeyReader } else { [Console]::ReadKey($true) }
                 $decision = Resolve-GemmaApprovalKey -Key $key
@@ -162,15 +162,19 @@ function Get-GemmaApprovalDecision {
         }
 
         while ($true) {
-            $response = Read-Host ("$Prompt [A/D] (Enter = approve)")
+            $response = Read-Host ("$Prompt [A/W/D] (Enter = approve)")
             $answer = ([string]$response).Trim().ToLowerInvariant()
             if ([string]::IsNullOrEmpty($answer) -or $answer -in @('a','approve','y','yes')) {
                 return @{ approved=$true; cancelled=$false; output='Command approved.' }
             }
+            if ($answer -in @('w','write','all')) {
+                $script:AutoApproveCurrentTurn = $true
+                return @{ approved=$true; cancelled=$false; output='Approved (all remaining steps in response allowed).' }
+            }
             if ($answer -in @('d','deny','n','no','q','quit')) {
                 return @{ approved=$false; cancelled=$true; output='User declined the command and cancelled the current response.' }
             }
-            Write-Host 'Press A to approve or D to deny and stop the response.' -ForegroundColor Yellow
+            Write-Host 'Press A to approve, W to write/allow all for response, or D to deny and stop.' -ForegroundColor Yellow
         }
     } finally {
         if ($restoreControlCMode) {

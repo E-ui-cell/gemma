@@ -1,4 +1,6 @@
-﻿    $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
+﻿
+$script:AutoApproveCurrentTurn = $false
+    $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
     $GeminiTools = $toolConfiguration.Tools
     $GeminiToolConfig = $toolConfiguration.ToolConfig
 
@@ -2375,6 +2377,9 @@
         if ($script:OneShot) { $script:OneShotCompleted = $true }
         # Exit only this turn; the interactive CLI remains alive.
     }
+
+
+
 
 
 

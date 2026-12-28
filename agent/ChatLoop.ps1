@@ -54,7 +54,12 @@ while ($true) {
         $Contents.Clear()
         foreach ($turn in $restored) { [void]$Contents.Add($turn) }
         if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Provider)) {
-            $script:Provider = [string]$ckpt.Provider
+            $p = [string]$ckpt.Provider
+            $m = [string]$ckpt.Model
+            if ($p -eq 'gemini' -and $m -match '^gemini-' -and (Test-AntigravityAuthenticated)) {
+                $p = 'antigravity'
+            }
+            $script:Provider = $p
         }
         if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Model)) {
             $script:MODEL = [string]$ckpt.Model
@@ -198,6 +203,20 @@ while ($true) {
         Invoke-GemmaSearchCommand -Argument $searchArgument
         continue
     }
+
+    if ($trimmedInput -eq ".team" -or $trimmedInput.StartsWith(".team ", [StringComparison]::OrdinalIgnoreCase)) {
+        $teamArgument = if ($trimmedInput.Length -gt 5) { $trimmedInput.Substring(5).Trim().ToLowerInvariant() } else { '' }
+        if (-not $teamArgument) { $script:TeamMode = -not [bool]$script:TeamMode }
+        elseif ($teamArgument -in @('on','true','1','yes')) { $script:TeamMode = $true }
+        elseif ($teamArgument -in @('off','false','0','no')) { $script:TeamMode = $false }
+        else {
+            $teamPrompt = $trimmedInput.Substring(5).Trim()
+            Invoke-GemmaTeamTurn -UserPrompt $teamPrompt -History $Contents
+            continue
+        }
+        Write-Host "[3-Pass Team Mode: $(if ($script:TeamMode) { 'ON (Architect > Coder > Reviewer)' } else { 'OFF' })]" -ForegroundColor $(if ($script:TeamMode) { 'Green' } else { 'Yellow' })
+        continue
+    }
     if ($trimmedInput -eq ".model" -or $trimmedInput.StartsWith(".model ", [StringComparison]::OrdinalIgnoreCase)) {
         $requestedModel = ""
         if ($trimmedInput.Length -gt 6) { $requestedModel = $trimmedInput.Substring(6).Trim() }
@@ -297,7 +316,12 @@ while ($true) {
                 $promptText = if ($isBinary) { "Analyze this attached file." } else { "Analyze this text/code." }
             } else {
         if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Provider)) {
-            $script:Provider = [string]$ckpt.Provider
+            $p = [string]$ckpt.Provider
+            $m = [string]$ckpt.Model
+            if ($p -eq 'gemini' -and $m -match '^gemini-' -and (Test-AntigravityAuthenticated)) {
+                $p = 'antigravity'
+            }
+            $script:Provider = $p
         }
         if (-not [string]::IsNullOrWhiteSpace([string]$ckpt.Model)) {
             $script:MODEL = [string]$ckpt.Model
@@ -576,7 +600,7 @@ while ($true) {
 
     # ===========================================================================
     try {
-        . (Join-Path $PSScriptRoot 'Turn.ps1')
+                . (Join-Path $PSScriptRoot 'Turn.ps1')
     }
     finally {
         # Keep this turn, including tool rounds, only until its response completes.
@@ -585,4 +609,10 @@ while ($true) {
 
 }
 }
+
+
+
+
+
+
 
