@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # On-demand Gemini 3.8 Flash TTS with a permanent, content-addressed WAV cache.
 
 $script:MiraTtsModel = $MIRA_TTS_MODEL

@@ -1,4 +1,4 @@
-if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
+﻿if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
 
 function Get-AntigravityClientCredentials {
     # Public installed-app credentials from the Antigravity-compatible client reference.

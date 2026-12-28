@@ -1,4 +1,4 @@
-function Save-GeminiCodeBlocks {
+﻿function Save-GeminiCodeBlocks {
     param([string]$Text)
 
     $pattern = '(?s)```([a-zA-Z0-9_-]*)\r?\n(.*?)\r?\n\s*```'

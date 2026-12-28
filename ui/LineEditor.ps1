@@ -1,4 +1,4 @@
-function Get-GemCommands([string]$p) {
+﻿function Get-GemCommands([string]$p) {
     @(
         Get-Command -CommandType Cmdlet,Function,Alias,Filter,ExternalScript,Application `
             -ErrorAction SilentlyContinue |

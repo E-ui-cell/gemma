@@ -1,4 +1,4 @@
-function Get-GemmaToolConfiguration {
+﻿function Get-GemmaToolConfiguration {
     if ($script:CommandMode) {
         return @{ Tools = $null; ToolConfig = $null }
     }

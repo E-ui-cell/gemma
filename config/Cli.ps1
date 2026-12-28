@@ -1,4 +1,4 @@
-function Get-GemmaCliArgs {
+﻿function Get-GemmaCliArgs {
     param([object[]]$RawArgs)
 
     $a = @($RawArgs | ForEach-Object { [string]$_ })

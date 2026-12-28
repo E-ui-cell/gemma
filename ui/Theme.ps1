@@ -1,4 +1,4 @@
-# GEMMA TUI THEME
+﻿# GEMMA TUI THEME
 # OpenCode-inspired terminal presentation: wordmark, framed input, compact
 # status footer, slash-command help. Windows PowerShell 5.1 compatible.
 # This file only changes presentation; it does not alter agent behavior.

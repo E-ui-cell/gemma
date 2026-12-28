@@ -1,4 +1,4 @@
-# Unified model picker. Provider identity is carried by each catalogue entry.
+﻿# Unified model picker. Provider identity is carried by each catalogue entry.
 
 if ($null -eq $script:GemmaModelCatalogCache) { $script:GemmaModelCatalogCache = $null }
 if ($null -eq $script:GemmaModelCatalogCacheAt) { $script:GemmaModelCatalogCacheAt = [DateTime]::MinValue }

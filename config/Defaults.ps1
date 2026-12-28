@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # ==============================================================================
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 # Keep Windows PowerShell 5.1's existing console behavior. PowerShell 7 can
@@ -34,7 +34,7 @@ $MIRA_NVIDIA_EFFORT = $null                  # none, low, medium, high (NVIDIA N
 $MIRA_SEARCH_MODEL = 'gemini-3.1-flash-lite' # Dedicated Antigravity OAuth research model for Gemini API web_search
 
 # Generation defaults ($null means: let the selected model use its own default)
-$MIRA_TEMPERATURE = $null                   # 0.0Р Р†Р вЂљРІР‚Сљ2.0 where supported
+$MIRA_TEMPERATURE = $null                   # 0.0 - 2.0 where supported
 $MIRA_TOP_P = $null
 $MIRA_TOP_K = $null
 $MIRA_MAX_OUTPUT_TOKENS = $null
@@ -85,7 +85,7 @@ For quick weather, public IP, and command help, use quick_web when appropriate: 
 $MIRA_DEFAULT_SAFETY_THRESHOLD = 'BLOCK_NONE'
 
 # Limits and console behavior
-$MIRA_MAX_TOOL_ROUNDS = -1   # -1 = unlimited tool rounds per turn
+$MIRA_MAX_TOOL_ROUNDS = 99999   # -1 = unlimited tool rounds per turn
 $MIRA_COMMAND_TIMEOUT_SECONDS = 0   # 0 = disabled; no foreground command timeout
 $MIRA_MAX_POWERSHELL_OUTPUT_CHARS = -1   # -1 = no output truncation
 $MIRA_MAX_COMMAND_OUTPUT_CHARS = -1   # -1 = no output truncation
@@ -117,6 +117,7 @@ $script:OpenAIApiKeys = @(
 $script:MiraOpenAIApiKeyIndex = 0
 
 $script:NvidiaApiKeys = @(
+    $env:NVIDIA_API_KEY2
     $env:NVIDIA_API_KEY
     $env:NIM_API_KEY
     $env:NGC_API_KEY

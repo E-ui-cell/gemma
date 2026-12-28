@@ -1,4 +1,4 @@
-function Initialize-GemmaNativeWindows {
+﻿function Initialize-GemmaNativeWindows {
     if ('GemmaNativeWindows' -as [type]) { return }
     $source = @'
 using System;

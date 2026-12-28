@@ -1,4 +1,4 @@
-function Start-GemmaChatLoop {
+﻿function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
 while ($true) {

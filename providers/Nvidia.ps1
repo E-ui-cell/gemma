@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # Nvidia NIM provider: OpenAI-compatible Chat Completions at integrate.api.nvidia.com.
 # Only free/chat-capable models from the NVIDIA integrate catalog are exposed.
 

@@ -1,4 +1,4 @@
-    $toolConfiguration = Get-GemmaToolConfiguration
+﻿    $toolConfiguration = Get-GemmaToolConfiguration
     $GeminiTools = $toolConfiguration.Tools
     $GeminiToolConfig = $toolConfiguration.ToolConfig
 

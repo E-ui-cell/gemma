@@ -1,4 +1,4 @@
-# MIRA TUI CORE
+﻿# MIRA TUI CORE
 # Ported from backups/mira-tui-1.0.5-fat-shell.ps1.
 # Shared terminal backend and temporary completion-pane renderer.
 # Windows PowerShell 5.1 / PowerShell 7; no external module dependency.

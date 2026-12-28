@@ -1,4 +1,4 @@
-function Get-GeminiApiKeys {
+﻿function Get-GeminiApiKeys {
     # Return only the explicit candidates configured in Defaults.ps1.
     return @($script:GeminiApiKeys)
 }

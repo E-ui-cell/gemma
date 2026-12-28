@@ -1,4 +1,4 @@
-# BUILT-IN SKILLS
+﻿# BUILT-IN SKILLS
 # Skills are compact task playbooks. The model loads one only when needed;
 # local execution still goes through the existing ASK/AUTOPILOT permission gate.
 # ==============================================================================

@@ -1,4 +1,4 @@
-# WINDOWS POWERSHELL 5.1
+﻿# WINDOWS POWERSHELL 5.1
 # OpenAI provider: Responses API for gpt-6-luna; Chat Completions for other models. No SDK dependency.
 
 function Get-GemmaOpenAIApiKeys {
