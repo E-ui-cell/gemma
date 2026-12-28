@@ -1,4 +1,4 @@
-    $script:LastTurnError = ''
+﻿    $script:LastTurnError = ''
     if (-not $script:GemmaAntigravityEndpointFallbackActive) { $script:GemmaAntigravityEndpointIndex = 0 }
     $toolConfiguration = Get-GemmaToolConfiguration -InputText $rawInput -History $Contents
     $GeminiTools = $toolConfiguration.Tools
@@ -149,7 +149,7 @@
                         userAgent = (Get-AntigravityRequestUserAgent)
                         requestType = "agent"
                     }
-                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 30
+                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 12
                     [void]$requestPayloadsByKey.Add([System.Text.Encoding]::UTF8.GetBytes($jsonPayload))
                     [void]$requestHeadersByKey.Add((Get-AntigravityHeaders -AccessToken $accessToken))
                 } catch {
@@ -172,7 +172,7 @@
                         userAgent = (Get-AntigravityRequestUserAgent)
                         requestType = "agent"
                     }
-                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 30
+                    $jsonPayload = $requestEnvelope | ConvertTo-Json -Depth 12
                     [void]$requestPayloadsByKey.Add([System.Text.Encoding]::UTF8.GetBytes($jsonPayload))
                     [void]$requestHeadersByKey.Add((Get-AntigravityHeaders -AccessToken $accessToken))
                 } catch {
@@ -189,7 +189,7 @@
             $requestApiKeys = @(Get-GemmaOpenAIApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'OpenAI API key is not configured in the OpenAI candidate list in Defaults.ps1.' }
             if ($null -ne $script:MiraOpenAIApiKeyIndex) { $requestKeyIndex = [int]($script:MiraOpenAIApiKeyIndex % $requestApiKeys.Count) }
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 12
             if ($usingOpenAIResponses) { $url = 'https://api.openai.com/v1/responses' }
             else { $url = 'https://api.openai.com/v1/chat/completions' }
             $requestHeaders = @{}
@@ -198,7 +198,7 @@
             $requestApiKeys = @(Get-GroqApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Groq API key is not configured in the Groq candidate list in Defaults.ps1.' }
             if ($null -ne $script:MiraGroqApiKeyIndex) { $requestKeyIndex = [int]($script:MiraGroqApiKeyIndex % $requestApiKeys.Count) }
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 12
             $url = 'https://api.groq.com/openai/v1/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'groq'
@@ -206,7 +206,7 @@
             $requestApiKeys = @(Get-NvidiaApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA API key is not configured. Set NVIDIA_API_KEY or NVIDIA_API_KEY2 in your environment, then retry.' }
             if ($null -ne $script:MiraNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:MiraNvidiaApiKeyIndex % $requestApiKeys.Count) }
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 12
             $url = ([string]$MIRA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'nvidia'
@@ -216,7 +216,7 @@
             elseif ($MIRA_PROXY_CLIENT_API_KEY) { $proxyClientBearer = [string]$MIRA_PROXY_CLIENT_API_KEY }
             $requestApiKeys = @($proxyClientBearer)
             $requestKeyIndex = 0
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 12
             $url = (Get-GemmaProxyClientBaseUrl) + '/chat/completions'
             $requestHeaders = @{}
             $requestProviderName = 'proxy'
@@ -224,7 +224,7 @@
             $requestApiKeys = @(Get-GeminiApiKeys)
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
             if ($null -ne $script:MiraGeminiApiKeyIndex) { $requestKeyIndex = [int]($script:MiraGeminiApiKeyIndex % $requestApiKeys.Count) }
-            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
+            $jsonPayload = $payloadObj | ConvertTo-Json -Depth 12
             if ($streamGoogle) { $url = "https://generativelanguage.googleapis.com/v1beta/models/$([string]$script:MODEL):streamGenerateContent?alt=sse" }
             else { $url = "https://generativelanguage.googleapis.com/v1beta/models/$([string]$script:MODEL):generateContent" }
             $requestHeaders = @{ 'x-goog-api-key' = $requestApiKeys[$requestKeyIndex] }
@@ -2341,3 +2341,4 @@
         }
         # Exit only this turn; the interactive CLI remains alive.
     }
+
