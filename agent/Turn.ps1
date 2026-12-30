@@ -484,10 +484,6 @@
                             }
 
                             if (-not [string]::IsNullOrEmpty([string]$incomingPart.text) -and (-not $isThought -or $IncludeThoughts)) {
-                                if ($isThought -and -not $ParseState.LastPartWasThought) {
-                                    & $EmitText '[Thought summary]' $CurrentAttempt $true
-                                    & $EmitText ([string][char]10) $CurrentAttempt $true
-                                }
                                 if (-not $isThought -and $ParseState.LastPartWasThought) {
                                     # Keep this newline on the thought color. Marking it as
                                     # answer text made the whole thought line print cyan in
@@ -2284,7 +2280,7 @@
             $displayTextParts = @(
                 $modelParts | Where-Object { $null -ne $_.text -and ($script:VerboseOutput -or -not $_.thought) } |
                     ForEach-Object {
-                        if ($_.thought) { "[Thought summary]`n$([string]$_.text)" } else { [string]$_.text }
+                        if ($_.thought) { "$([string]$_.text)" } else { [string]$_.text }
                     }
             )
             $answerTextParts = @(
