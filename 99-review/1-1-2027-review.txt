@@ -1,0 +1,332 @@
+## 1. Executive Verdict
+
+This codebase currently behaves like a **5-branch merge stitched together by appending `# ===== hydro additions =====` blocks** rather than a single coherent agent architecture. While many individual ideas are strong (runspace Ctrl+C isolation, deterministic tool-output/media projection, `Assert-GemmaPayloadShape`, bracketed paste, model/command caching), the seams between the merged branches contain **active runtime crashes, dead/duplicate subsystems, contradictory global state, Windows 7/PS 5.1 incompatibilities, and major missing agent capabilities** (such as the unfixed NVIDIA multimodal crash from `00-report.md`).
+
+The single biggest architectural problem is **lack of contracts**: provider switching, permissions, background jobs, and error handling are copy-pasted and diverged across 5–8 files each.
+
+---
+
+## 2. Critical Bugs & Runtime Failures (Already Broken in Current Code)
+
+### A. Tool Execution & PS 5.1 Crashes
+1. **`run_powershell` is broken for all foreground calls (`agent/Tools.ps1` → `agent/Execution.ps1`)**
+   - `Tools.ps1` calls:
+     `Invoke-GemmaPowerShellTool -Command ([string]$Call.args.command) -Elevated ([bool]$Call.args.elevated)`
+   - `Invoke-GemmaPowerShellTool` in `Execution.ps1` only declares `param([string]$Command, [switch]$Background)` — **it has no `-Elevated` parameter**, and never calls `Invoke-GemmaElevatedPowerShellTool`. PowerShell throws `ParameterBindingException` on every foreground `run_powershell` tool call.
+2. **Last-step prompt crashes on invalid PowerShell syntax (`agent/Turn.ps1`)**
+   - Line ~106 uses `pscustomobject@{ role = 'user'; ... }` **without square brackets**. PowerShell parses `pscustomobject` as a command name instead of `[pscustomobject]@{ ... }`, crashing the final step with `CommandNotFoundException`.
+3. **Background `models.dev` refresh always crashes (`providers/Nvidia.ps1`)**
+   - `Start-GemmaModelsDevRefresh` uses `[Path]::GetTempPath()` instead of `[IO.Path]::GetTempPath()` (fails with `Unable to find type [Path]`).
+   - Its `$body` script string uses **double quotes** `"..."`, interpolating `$ErrorActionPreference`, `$catalog`, and `$provider` in the *caller* scope before writing the temp script, producing broken PowerShell (`try { = Invoke-RestMethod ...`). It also leaks `%TEMP%\gemma-modelsdev-refresh-*.ps1` files.
+4. **Antigravity proxy & multi-token path crash (`providers/Antigravity.ps1`, `proxy/Server.ps1`)**
+   - `Get-AntigravityProjectForTokenFile` calls `Get-AntigravityAccessToken -Path $TokenFile`, but `Get-AntigravityAccessToken` has **no `param` block / no `-Path` parameter**.
+   - `proxy/Server.ps1` calls `Invoke-GemmaAntigravityRequest ... -RequestType 'agent'`, but `Invoke-GemmaAntigravityRequest` has **no `-RequestType` parameter**.
+5. **Dual-ID pairing bug in OpenAI message conversion (`providers/OpenAI.ps1`)**
+   - In `ConvertTo-GemmaOpenAIMessages`, the `model` branch initializes `$callIndex = 0` before `foreach ($call in $calls)` and **never increments `$callIndex`**, while the `user` branch increments `$toolResponseIndex++`. Two parallel tool calls without IDs get identical `call_..._0` IDs, causing HTTP 400 mismatch errors.
+
+### B. Provider & Capability Failures
+6. **`.shot` / `.file` / `screenshot` still crash text-only models (`00-report.md` remains unfixed)**
+   - No `SupportsVision` capability gate exists anywhere. `.shot`, `.file` (image), and `screenshot` unconditionally attach `inline_data`, which `ConvertTo-GemmaNvidiaMessages` turns into OpenAI `image_url` payloads and sends to text-only NVIDIA models like Nemotron 550B.
+7. **`screenshot` tool is blind on OpenAI and NVIDIA (`agent/Turn.ps1` → `providers/OpenAI.ps1`)**
+   - `Turn.ps1` appends `$screenshotImageParts` into the same `user` turn alongside `functionResponse`.
+   - `ConvertTo-GemmaOpenAIMessages` checks `if ($toolResponses.Count -gt 0) { ... continue }` and **silently drops all `inline_data` parts** in that turn.
+8. **`.model nvidia:<id>` and `.model nim:<id>` fail fast-switching (`ui/ModelPicker.ps1`)**
+   - `Invoke-GemmaModelPicker`'s regex accepts `nvidia`/`nim`, but the `switch ($providerName)` right underneath omits `nvidia` and `nim`. `$explicitProvider` stays `$null`, triggering a full multi-provider catalog fetch instead of switching directly.
+9. **`/compact` fails on Antigravity (`agent/Conversation.ps1`)**
+   - `Invoke-GemmaSimpleCompletion` only branches on `openai`, `nvidia`, and `gemini`. When active provider is `antigravity`, it hits the `gemini` branch and throws `"No Gemini API key configured."` (or uses the wrong auth/endpoint).
+10. **OpenAI Chat Completions is half-locked out (`ui/ModelPicker.ps1`)**
+    - `ModelPicker.ps1` blocks switching to any OpenAI model other than `$GEMMA_OPENAI_DEFAULT_MODEL` (`gpt-6-luna`), rendering `Build-GemmaOpenAIChatPayload` unreachable from `.model`.
+11. **`Groq`, `LocalProxy`, and `OpenCode` are wired in `ModelPicker`/tests but broken at runtime**
+    - `Turn.ps1` only handles `openai`, `nvidia`, `antigravity`, `gemini` — any other provider silently falls into the `gemini` branch!
+    - `Get-GemmaEffortResolution` and `Set-GemmaActiveModel` both enforce `[ValidateSet('openai','gemini','antigravity','nvidia')]`, so `Groq.ps1`'s `Get-GemmaEffortResolution -Provider 'groq'` always throws.
+
+### C. Context, Session Data Loss & State Corruption
+12. **Auto-save silently destroys the previous `main` session on first prompt (`agent/Sessions.ps1`, `agent/ChatLoop.ps1`)**
+    - Every new launch defaults `$script:ActiveSessionName = 'main'` with an empty `$Contents`. As soon as the first turn finishes, `ChatLoop.ps1`'s `finally` calls `Save-GemmaSessionToDisk` and overwrites `~/.gemma/sessions/main.json`, wiping yesterday's conversation.
+13. **Image token estimation wipes history on a single screenshot (`agent/Conversation.ps1`)**
+    - `Get-GemmaTurnEstimatedTokens` counts `$chars += base64Length` and divides by 4. A 600 KB PNG (~800 KB base64) estimates as **~200,000 tokens**, which triggers `Invoke-GemmaHistoryCompaction` before the request is sent and **evicts the entire conversation history**. (Base64 bytes matter for HTTP payload bounds in `ConvertTo-GemmaRequestContents`, NOT for token window estimation; vision models tokenize images per tile, typically ~300–2,000 tokens).
+14. **Context-overflow recovery deletes the *current* turn's screenshot (`agent/Turn.ps1`)**
+    - On overflow retry, `Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount` strips images from the *current* pending turn instead of trimming older turns first (`0 .. $turnStartCount - 1`), causing the model to answer without seeing the image just submitted.
+15. **`.settings` / `settings.json` is write-only (`agent/Settings.ps1`, `config/Defaults.ps1`)**
+    - `Sync-GemmaConfig` writes `~/.gemma/settings.json`, but nothing ever reads it on startup.
+16. **Key auto-discovery in `Defaults.ps1` is immediately overwritten**
+    - Lines 100–115 use `Get-GemmaApiKeysFromEnv` (wildcard discovery across `GEMINI_API*`, `GOOGLE_API*`, `OPENAI_API*`). Lines 369–371 clobber `$script:GeminiApiKeys` and `$script:OpenAIApiKeys` with hardcoded 2–3 variable names.
+17. **Plan-mode & agent-permission split (`agent/Execution.ps1` vs `agent/Agents.ps1`)**
+    - `Execution.ps1` checks `$script:ActiveAgent -eq 'plan'` and `$script:ChatMode -eq 'plan'`, whereas `Agents.ps1` sets `$script:ActiveAgentName = 'plan'`. Switching via `.agent plan` never sets `$script:ActiveAgent` or `$script:ChatMode`.
+    - `Invoke-GemmaPowerShellTool` calls `Resolve-GemmaCommandPermission` (blocking `Read-Host`, ignores `Resolve-GemmaAgentPermission` and ignores `$script:GemmaNoInteractivePrompts`), whereas background `run_powershell` and `run_cmd` call `Resolve-GemmaShellAuthorization`. Subagents calling foreground `run_powershell` can hang waiting on `Read-Host`!
+
+---
+
+## 3. Windows 7 SP1 & PowerShell 5.1 Specific Issues
+
+1. **`windows/Native.ps1` crashes on Windows 7:**
+   - `network-check` calls `Get-DnsClientServerAddress` and `Test-NetConnection` — **neither exists on Windows 7** (added in Win8/Server 2012). Use `.NET` `[System.Net.NetworkInformation.NetworkInterface]` + `[System.Net.Sockets.TcpClient]` (works on Win7 and is far faster than `Test-NetConnection` on Win10/11 too).
+   - `settings-open` runs `Start-Process ms-settings:<page>` — `ms-settings:` does not exist on Windows 7. Detect OS version `< 6.2` and map to `control.exe` / report unsupported clearly.
+2. **`curl.exe` is absent on Windows 7 (`providers/Antigravity.ps1`, `agent/Execution.ps1`)**:
+   - `Invoke-GemmaTavilyWebSearch` falls back to `Invoke-RestMethod`, which frequently fails TLS on Win7 against CloudFront/Cloudflare unless Schannel cipher suites are updated. Surface actionable TLS diagnostics rather than generic failures (and note `System.Net.Http.HttpClient` or `WinHttpHandler` isn't standard on Win7 PS 5.1 without .NET 4.5+ / WMF).
+3. **PowerShell 5.1 vs 7 HTTP Error Handling Divergence (`agent/Turn.ps1`)**:
+   - In PS 7, `Invoke-RestMethod` throws `HttpResponseException` whose `.Response` is `HttpResponseMessage` (no `.GetResponseStream()`, no `.Headers['Retry-After']` indexer, no `.Close()`). `Turn.ps1`'s runspace worker uses `HttpWebRequest` for streaming, but `Invoke-RestMethod` for non-streaming Gemini/plain requests — breaking error body extraction on PS 7. Using `[System.Net.HttpWebRequest]` uniformly fixes both PS 5.1 and PS 7.
+4. **Console Encoding & Legacy Conhost (`config/Defaults.ps1`, `ui/LineEditor.ps1`, `ui/Theme.ps1`)**:
+   - On PS 5.1 (non-English Win7 locales, e.g. CP1251), `[Console]::OutputEncoding` is set to UTF-8, while `$OutputEncoding` remains US-ASCII (corrupting non-ASCII stdin piped to native tools like `git` / `python`).
+   - `ui/LineEditor.ps1` `Redraw` reads `[Console]::BufferHeight` (which can be 3000 on Win7 conhost) instead of viewport bottom (`WindowTop + WindowHeight`), causing multiline buffers near the bottom of the visible window to render below the viewport without scrolling properly.
+   - `write_file` / `edit_file` (`agent/Tools.ps1`): Creating new `.ps1` files containing non-ASCII characters *without* a UTF-8 BOM causes Windows PowerShell 5.1 to misparse them as ANSI (CP1252/1251). Defaulting new `.ps1`/`.psm1`/`.psd1` files to UTF-8 with BOM avoids silent encoding bugs on PS 5.1.
+5. **Unbounded WPF / UIA Loading (`agent/ChatLoop.ps1`)**:
+   - `.file` without arguments loads `PresentationFramework` (huge cold-start cost on Win7) and throws if the thread isn't STA, with no STA guard (unlike `.shot`).
+6. **`Test-ScriptSyntax` lacks PS 5.1-only enforcement**:
+   - Neither `Test-FixPass.ps1` nor `Test-TuiFix.ps1` flags PS 7-only syntax (`??`, `?.`, ternary `? :`, `&&`/`||` pipeline chains, `-AsHashtable`) when executed on PS 7, nor catches `pscustomobject@{` / `[Path]::` AST issues.
+
+---
+
+## 4. Architecture & Code-Quality Critique
+
+1. **Structural Duplication (Merge Scars Everywhere)**:
+   - **Two** background job managers (`Invoke-GemmaBackgroundPowerShellStart` vs `Start-GemmaBackgroundCommand`) mutating the **same** `$script:GemmaBackgroundJobs` hashtable with incompatible schemas.
+   - **Two** permission functions (`Resolve-GemmaCommandPermission` vs `Resolve-GemmaShellAuthorization`) with **three** incompatible approval-memory formats (`$signature`, raw `$Command`, `$ToolName:$Path`).
+   - **Two** NVIDIA key getters (`Get-GemmaNvidiaApiKeys` vs `Get-NvidiaApiKeys`) and model fetchers (`Get-GemmaNvidiaModels` vs `Get-NvidiaModels`).
+   - **Two** media bounders (`ConvertTo-GemmaRequestContents` + `ConvertTo-GemmaBoundedContents`, called back-to-back in `Build-GeminiPayload`).
+   - **Two** `Resolve-GemmaRetryAfterSeconds` definitions (`Endpoints.ps1` shadowed by `Conversation.ps1`).
+   - **Dead code left active in repo**: `test_paste_fn.ps1` (root!), `Invoke-GemmaCompactCommand`, `Remove-GemmaCompletedTurnToolExchanges`, `Test-GemmaSearchIntent`, `Invoke-GemmaAntigravityGoogleSearchPreflight`, `Test-GemmaNvidiaReasoningModel`, `Test-GemmaNvidiaThinkingModel`, `$streamDisplayState.ShowFrame = $false` dead header formatter in `Turn.ps1`, unused retry constants in `Defaults.ps1`, and `providers/Endpoints.ps1` failover cache never called by any provider.
+
+2. **`Turn.ps1` is an Unmaintainable 1,200-Line Script Dot-Sourced in a Loop**:
+   - Dot-sourcing a `.ps1` file per user message re-parses the file on every turn and relies on implicit closure over `ChatLoop.ps1` local variables (`$rawInput`, `$Contents`, `$turnStartCount`).
+   - Four separate HTTP/SSE engines are copy-pasted inside one giant runspace scriptblock (`$streamGoogle`, `gemini`, `nvidia`, `openai`), requiring `$gemmaHelperDefs` function-source injection to work around empty runspace state.
+
+3. **Expensive Startup & Hidden Side Effects**:
+   - `ui/Output.ps1` runs `Show-GemmaHome` on dot-source (side effect on import!).
+   - `gemma.ps1` eagerly loads `Proxy`, `Subagents`, `Sessions`, `Agents`, `Groq`, `OpenCode`, `LocalProxy` even for `-p` / `-e` one-shot invocations.
+   - `Start-GemCommandWarmup` spawns a background PowerShell runspace whose handle (`$script:GemCommandWarmupShell`) is never disposed on exit, and `Stop-AllGemmaBackgroundJobs` ignores `$script:GemmaSubagentJobs` and `cmd` processes.
+   - `Nvidia.ps1` synchronously downloads a ~7 MB `models.dev/api.json` on first use.
+
+4. **Weak Coding-Agent Tool Ergonomics**:
+   - `read_file` returns unnumbered raw lines, making `edit_file` error-prone.
+   - `edit_file` and `write_file` ask the user for approval showing **only the file path** — no diff preview!
+   - `grep_files` walks `.git`, `node_modules`, `bin`, `obj` without exclusions.
+   - `.toolhistory` defaults to `'exclude'`, which isn't even implemented (`Turn.ps1` only checks `'prune'`).
+   - `Offload-GemmaCompletedTextAttachments` spills the whole user message (potentially cutting off the user's prompt) rather than only the `[File content of ...]:` section.
+
+---
+
+## 5. Proposed Better Architecture (Clean, Lean, PS 5.1 Native)
+
+Keep the existing folder layout so changes are incremental and low-risk, but enforce strict module boundaries and zero extra code:
+
+```text
+gemma.ps1                  Thin CLI bootstrap + module loader (lazy-loads optional subsystems)
+config/
+  Defaults.ps1             Clean single-pass defaults + settings.json load/save (no overwrites)
+  Cli.ps1                  CLI flag parsing
+providers/
+  Registry.ps1             Provider descriptor registry + unified capability lookup
+  HttpTransport.ps1        ONE HttpWebRequest + SSE + retry/key-rotation + Endpoints failover engine
+  OpenAICompat.ps1         Shared Chat Completions + SSE parser (OpenAI, NVIDIA, Groq, Proxy)
+  OpenAIResponses.ps1      Responses API adapter (GPT-6 Luna / reasoning models)
+  GoogleGenAI.ps1          Shared Gemini API + Antigravity OAuth adapter + SSE parser
+  Capabilities.json        Tiny (~3 KB) bundled capability map (replaces 7 MB models.dev fetch)
+agent/
+  Turn.ps1                 Compiled `Invoke-GemmaTurn` function (single projection -> transport -> tools)
+  Conversation.ps1         History, compaction (fixed image token cost), media/tool bounding
+  Permissions.ps1          ONE approval pipeline (Agent policy + Plan mode + ReadOnly + Memory + Diff preview)
+  Execution.ps1            Foreground/Background/Elevated shell runner (ONE unified job schema)
+  Tools.ps1                Coding tools (numbered read_file, edit_file w/ diff, ignore-aware grep/glob)
+  Sessions.ps1             Unique session IDs, atomic save/resume, no main.json clobbering
+  Agents.ps1 / Skills.ps1 / Subagents.ps1
+ui/
+  Theme.ps1 / Output.ps1 / LineEditor.ps1 / ModelPicker.ps1 / Tui.ps1 / FoldBlocks.ps1
+windows/
+  Native.ps1               Win7-safe Win32/UIA/.NET primitives (no Win8+ cmdlet hard deps)
+```
+
+### Key Architectural Rules for This Redesign
+1. **Every module defines functions/data only** — zero top-level console output or UI calls on dot-source.
+2. **One Capability Gate before everything**: `Get-GemmaModelCapabilities -Provider $p -Model $m` returns `{ SupportsVision, SupportsTools, SupportsStreaming, ContextTokens, ReasoningControl }`. `.shot`, `.file`, `screenshot`, `Turn.ps1`, and `Conversation.ps1` all consult this single source of truth.
+3. **One Transport Layer**: Use `[System.Net.HttpWebRequest]` (or an optional tiny compiled C# `GemmaSseClient` helper via `Add-Type` for .NET 4.5+ speed, with PowerShell fallback) inside a single runspace worker. Delete all 4 duplicated HTTP/SSE loops in `Turn.ps1`.
+4. **One Permission & Background Job Model**: One function determines allow/ask/deny; one schema tracks background jobs; `Stop-AllGemmaRuntimeJobs` cleans up shell jobs, subagents, and warmup runspaces cleanly on exit.
+5. **No 7 MB external runtime dependency**: Replace `models.dev/api.json` with a compact local capability table + `/v1/models` metadata inspection (e.g. `supports_thinking`, `context_window`), removing multi-second startup/first-turn stalls.
+
+---
+
+## 6. Exhaustive List of Jobs for Your Coding Agent
+
+Execute these work packages **in order**. Each package is self-contained, keeps Win7/PS 5.1 compatibility, and ends with deterministic offline tests.
+
+### WP-0: Immediate Emergency Fixes & Dead-Code Purge
+- **Job 0.1 — Fix `run_powershell` parameter binding crash**
+  - *Files:* `agent/Execution.ps1`, `agent/Tools.ps1`
+  - *Change:* Add `[switch]$Elevated` to `Invoke-GemmaPowerShellTool`; route `if ($Elevated)` through permission check and `Invoke-GemmaElevatedPowerShellTool`.
+- **Job 0.2 — Fix `pscustomobject@{` syntax crash & `Path` type crash**
+  - *Files:* `agent/Turn.ps1`, `providers/Nvidia.ps1`
+  - *Change:* Fix `pscustomobject@{` -> `[pscustomobject]@{` in `Turn.ps1`. Fix `[Path]::GetTempPath()` -> `[IO.Path]::GetTempPath()` and single-quoted `$body` escaping in `Start-GemmaModelsDevRefresh` (before removing `models.dev` in WP-3, or remove it directly in WP-3).
+- **Job 0.3 — Fix `OpenAI` call-ID increment & `Antigravity` signature mismatches**
+  - *Files:* `providers/OpenAI.ps1`, `providers/Antigravity.ps1`
+  - *Change:* Add `$callIndex++` inside `foreach ($call in $calls)` in `ConvertTo-GemmaOpenAIMessages`. Fix `Get-AntigravityAccessToken` to accept `[string]$Path = ''` and `Invoke-GemmaAntigravityRequest` to accept `[string]$RequestType = 'agent'`.
+- **Job 0.4 — Delete dead files and dead duplicate functions**
+  - *Files:* `test_paste_fn.ps1` (delete), `agent/Settings.ps1` (remove `Invoke-GemmaCompactCommand`), `agent/Conversation.ps1` (remove `ConvertTo-GemmaBoundedContents`, `Remove-GemmaCompletedTurnToolExchanges`, duplicate `Resolve-GemmaRetryAfterSeconds`), `providers/Antigravity.ps1` (remove dead `Test-GemmaSearchIntent` and `Invoke-GemmaAntigravityGoogleSearchPreflight`), `providers/Nvidia.ps1` (merge `Get-GemmaNvidiaApiKeys`/`Get-NvidiaApiKeys` and `Get-GemmaNvidiaModels`/`Get-NvidiaModels`, remove dead `Test-GemmaNvidiaReasoningModel`/`Test-GemmaNvidiaThinkingModel`), `agent/Turn.ps1` (remove dead `$streamDisplayState.ShowFrame` header-drawing code).
+- **Job 0.5 — Remove module-import side effects**
+  - *Files:* `ui/Output.ps1`, `gemma.ps1`
+  - *Change:* Remove `if (-not $script:OneShot) { Show-GemmaHome }` from `ui/Output.ps1`. Call `Show-GemmaHome` explicitly in `gemma.ps1` only when entering interactive TUI mode (not `-OneShot`, not `-Serve`).
+
+---
+
+### WP-1: Windows 7 SP1 + PowerShell 5.1 Hardening
+- **Job 1.1 — Make `windows/Native.ps1` Win7-safe**
+  - *Files:* `windows/Native.ps1`
+  - *Change:*
+    - In `network-check`: replace `Get-DnsClientServerAddress` and `Test-NetConnection` with `[System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()` (for DNS addresses) and `[System.Net.Sockets.TcpClient]` async/timeout connect to `www.google.com:443` (1500 ms timeout).
+    - In `settings-open`: check `[Environment]::OSVersion.Version -lt [version]'6.2'`; on Win7, map supported pages (`display`, `sound`, `network-wifi`, `appsfeatures`, `windowsupdate`, `printers`, `about`) to `control.exe` canonical names or throw a clear `"ms-settings: requires Windows 8 or newer; on Windows 7 use Control Panel."` message.
+    - Add STA check helper `Assert-GemmaStaThread` shared by `.shot`, `screenshot`, and `.file` dialog.
+- **Job 1.2 — Fix console encoding & UTF-8 BOM policy on PS 5.1**
+  - *Files:* `config/Defaults.ps1`, `agent/Tools.ps1`
+  - *Change:* On PS 5.1, keep console encodings consistent (`$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` for native exe pipelines while verifying Win7 conhost key/Read-Host behavior). In `write_file`, default brand-new `.ps1`/`.psm1`/`.psd1` files to UTF-8 **with** BOM so Windows PowerShell 5.1 parses non-ASCII scripts reliably.
+- **Job 1.3 — Upgrade `tests/Test-ScriptSyntax.ps1` for strict PS 5.1 AST verification**
+  - *Files:* `tests/Test-ScriptSyntax.ps1` (create/restore)
+  - *Change:* Parse every `.ps1` file and statically fail if AST detects PS 7-only constructs (`??`, `??=`, `?.`, ternary `? :`, `&&`/`||`, `ForEach-Object -Parallel`), or invalid bare type invocations (`pscustomobject` command AST, unqualified `[Path]`).
+
+---
+
+### WP-2: Configuration, Settings & Session Data-Loss Prevention
+- **Job 2.1 — Fix `Defaults.ps1` self-clobbering and unify state**
+  - *Files:* `config/Defaults.ps1`
+  - *Change:* Remove the duplicate bottom assignment block in `Defaults.ps1`. Keep wildcard `Get-GemmaApiKeysFromEnv` (plus explicit fallback aliases like `GEMINI_APIJ`, `OPENAI_APIJ`, `NVAPI_KEY`, `NGC_API_KEY`) as the single key loader. Unify `$script:ActiveAgent` and `$script:ActiveAgentName` into `$script:ActiveAgentName` everywhere (`Execution.ps1`, `Theme.ps1`, `Agents.ps1`).
+- **Job 2.2 — Load saved user settings at startup (`~/.gemma/settings.json`)**
+  - *Files:* `config/Defaults.ps1`, `agent/Settings.ps1`
+  - *Change:* Add `Import-GemmaConfig` called during startup (after defaults, before CLI `-Model` / `-Serve` overrides). Validate loaded values against allowed enums so corrupted JSON falls back safely.
+- **Job 2.3 — Prevent session auto-save from overwriting `main.json`**
+  - *Files:* `agent/Sessions.ps1`, `agent/ChatLoop.ps1`
+  - *Change:* Generate a fresh unique session ID on startup (e.g., `session-yyyyMMdd-HHmmss-<4hex>`) or track `$script:SessionDirty` and only overwrite an existing file if it belongs to the active session started/resumed in this process. Ensure `.clear` / `/new` generates a new session ID instead of clearing the previous saved session file.
+- **Job 2.4 — Align `.gemma` paths to `$HOME` & fix `File.Replace` on Win7/non-NTFS**
+  - *Files:* `ui/ModelPicker.ps1`, `agent/Sessions.ps1`
+  - *Change:* Use `$HOME` consistently in `Get-GemmaModelCachePath` (instead of `UserProfile`). In `Write-GemmaSessionDataFile`, pass a temp backup path + delete in `finally` (matching `Antigravity.ps1`) or keep `File.Replace` fallback so cross-filesystem/Win7 drives never throw.
+
+---
+
+### WP-3: Capability Model, Vision Gate & Model Picker Fix
+- **Job 3.1 — Implement central `Get-GemmaModelCapabilities` + Vision Gate (fixes `00-report.md` & `nvidia-reasoning.md`)**
+  - *Files:* `providers/Capabilities.ps1` (new or inside `providers/Registry.ps1`), `providers/Capabilities.json` (tiny bundled table), `providers/Nvidia.ps1`, `agent/Conversation.ps1`
+  - *Change:*
+    - Replace the 7 MB `models.dev/api.json` download with a small bundled capability catalog + `/v1/models` metadata inference (`supports_thinking`, `context_window`, vision model ID patterns like `gpt-4o`, `gpt-4.1`, `gpt-5`, `gpt-6`, `gemini-*`, `nemotron*vl`, `llama-*vision`, `qwen*vl`, `pixtral`, `llava`, etc.; unknown models default `SupportsVision = $false` or configurable).
+    - Expose `Test-GemmaModelSupportsVision -Provider -Model`.
+- **Job 3.2 — Gate images across `.shot`, `.file`, `screenshot`, and provider builders**
+  - *Files:* `agent/ChatLoop.ps1`, `agent/Tools.ps1`, `providers/Nvidia.ps1`, `providers/OpenAI.ps1`
+  - *Change:*
+    - In `.shot` and `.file` (image): check `Test-GemmaModelSupportsVision` BEFORE capturing/reading or attaching; warn clearly in Yellow and suggest switching to a vision-capable model (`.model`) instead of sending and crashing.
+    - In `Get-GemmaToolConfiguration`: omit `screenshot` tool declaration when `-not (Test-GemmaModelSupportsVision)`!
+    - In `Build-GemmaNvidiaChatPayload` / `ConvertTo-GemmaOpenAIMessages`: defensive fallback — if `inline_data` reaches a non-vision model in an existing multi-turn history (e.g., user chatted with Gemini using `.shot` and then switched to NVIDIA Nemotron!), automatically downgrade `inline_data` in the **request projection only** to `[Image omitted: active model does not support vision]`.
+    - In `.file`: stop wrapping `.json`/`.csv`/`.html`/`.txt` as `inline_data` binary; treat text extensions via UTF-8 text attachment (with size cap/spill) and restrict `inline_data` to true binary/media types (`image/*`, `application/pdf`, `audio/*`, `video/*`) gated by provider support.
+- **Job 3.3 — Fix `screenshot` tool attachment on OpenAI & NVIDIA**
+  - *Files:* `providers/OpenAI.ps1`, `agent/Turn.ps1`
+  - *Change:* In `ConvertTo-GemmaOpenAIMessages`, when a `user` turn contains both `functionResponse` parts and `inline_data` (or `text`) parts, emit the `role='tool'` messages first AND THEN emit a `role='user'` message containing the `image_url` parts (or emit it cleanly for Responses API `input_image` too) so OpenAI/NVIDIA actually receive screenshots returned by the `screenshot` tool.
+- **Job 3.4 — Fix `ModelPicker.ps1` routing and provider parity**
+  - *Files:* `ui/ModelPicker.ps1`
+  - *Change:*
+    - Add `'nvidia'` and `'nim'` to the `switch ($providerName)` in `Invoke-GemmaModelPicker`.
+    - Remove the artificial pin forcing all OpenAI models to `gpt-6-luna` (allow `.model openai:gpt-4o`, etc., while keeping `gpt-6-luna` as default).
+    - Reconcile provider lists: either remove `groq`/`opencode`/`proxy` from `ModelPicker` completion or wire `groq`/`proxy` into the unified transport in WP-4 and add them to `Set-GemmaActiveModel` and `Get-GemmaModelCatalog`.
+
+---
+
+### WP-4: Unified Provider Transport & Refactoring `Turn.ps1`
+- **Job 4.1 — Extract `providers/HttpTransport.ps1` (one `HttpWebRequest` + SSE + retry engine)**
+  - *Files:* `providers/HttpTransport.ps1` (new), `providers/Endpoints.ps1`, `agent/Turn.ps1`
+  - *Change:*
+    - Replace all 4 duplicated HTTP/SSE loops in `Turn.ps1` and the `Invoke-RestMethod` non-streaming split with ONE unified `[System.Net.HttpWebRequest]` worker running in the cancellable runspace (works identically on PS 5.1 & PS 7).
+    - Wire `Endpoints.ps1` failover (`Get-GemmaLiveEndpoints`, `Mark-GemmaEndpointDead`, `Read-GemmaHttpFailureInfo`) and `Defaults.ps1`'s retry constants (`$GEMMA_MAX_TRANSIENT_RETRIES`, `$GEMMA_RETRY_BASE_DELAY_SECONDS`, `$GEMMA_MAX_RETRY_AFTER_SECONDS`) into this single transport.
+    - Support **all** enabled providers (`openai`, `openai-responses`, `nvidia`, `gemini`, `antigravity`, `groq`, `proxy`) via small shared protocol adapters (`OpenAICompat`, `OpenAIResponses`, `GoogleGenAI`).
+    - Translate NVIDIA's `"multimodal processing is not enabled"` / `400` / `401` / `429` errors into clean, single-line actionable messages without raw `Exception calling "EndInvoke"` wrappers.
+- **Job 4.2 — Refactor `agent/Turn.ps1` into a compiled `Invoke-GemmaTurn` function**
+  - *Files:* `agent/Turn.ps1`, `agent/ChatLoop.ps1`, `agent/Subagents.ps1`, `gemma.ps1`
+  - *Change:*
+    - Dot-source `agent/Turn.ps1` once at startup to define `function Invoke-GemmaTurn { param(...) }` instead of re-parsing 1,200 lines on every prompt.
+    - Pass explicit parameters (`-History`, `-RawInput`, `-TurnStartCount`, `-StreamMode`, etc.) instead of relying on implicit closure variables.
+    - Make `Invoke-GemmaSimpleCompletion` (`agent/Conversation.ps1`) call the unified transport so `/compact` works on Antigravity and every other provider.
+
+---
+
+### WP-5: Context Economy & Offload Fixes
+- **Job 5.1 — Fix `Get-GemmaTurnEstimatedTokens` for images**
+  - *Files:* `agent/Conversation.ps1`
+  - *Change:* Count `inline_data` / `inlineData` as a realistic fixed/bounded token estimate (e.g., `1500` tokens per image, not `base64.Length / 4`) so screenshots don't nuke prior conversation history. Keep byte-budget enforcement inside `ConvertTo-GemmaRequestContents` (`$GEMMA_MEDIA_TRIGGER_BYTES`).
+- **Job 5.2 — Fix context-overflow recovery turn ordering**
+  - *Files:* `agent/Turn.ps1`, `agent/Conversation.ps1`
+  - *Change:* On context overflow, drop consumed images from **earlier** turns (`0 .. $turnStartCount - 1`) and compact older turns FIRST; only touch current-turn images if `Limit-GemmaHistory` cannot free enough space on its own.
+- **Job 5.3 — Fix `Offload-GemmaCompletedTextAttachments` and `.toolhistory` modes**
+  - *Files:* `agent/Conversation.ps1`, `agent/Turn.ps1`, `agent/Settings.ps1`
+  - *Change:*
+    - In `Offload-GemmaCompletedTextAttachments`, split at `[File content of ...]:` and spill ONLY the file payload, never truncating the user's prompt text above it.
+    - Implement `.toolhistory exclude` (request-time omission of older tool turns once a user turn completes, keeping `$Contents` full) or align the default setting (`prune` vs `exclude`) with actual runtime behavior.
+- **Job 5.4 — Optimize `Save-GemmaSessionToDisk` speed**
+  - *Files:* `agent/Sessions.ps1`
+  - *Change:* Avoid redundant deep cloning/copying on turns that have already been sanitized/spilled; skip serialization when `$Contents.Count -eq 0`; ensure `ConvertTo-GemmaPersistableValue` stops recursing unnecessarily into plain primitives/strings.
+
+---
+
+### WP-6: Unified Permissions, Background Jobs & Subagent Cleanup
+- **Job 6.1 — Consolidate to ONE permission engine (`agent/Permissions.ps1` or `agent/Execution.ps1`)**
+  - *Files:* `agent/Execution.ps1`, `agent/Tools.ps1`, `agent/Agents.ps1`, `windows/Native.ps1`
+  - *Change:*
+    - Remove `Resolve-GemmaCommandPermission` and `Confirm-GemmaDirectAction`. Route `run_powershell`, `run_cmd`, `edit_file`, `write_file`, and mutating `windows_action` through ONE `Resolve-GemmaToolApproval`.
+    - Enforce active agent `Mode -eq 'plan'` / `ChatMode -eq 'plan'`, active agent `Permission` rules (command prefixes + tool names), read-only classifier, `$script:GemmaNoInteractivePrompts` (non-blocking deferral in subagents!), session-remembered patterns, and single-keypress `[A]llow / [W]always / [D]eny`.
+    - Show a compact preview (e.g., line diff for `edit_file`, line count + path + first lines for `write_file`) BEFORE asking `[A/W/D]`.
+    - Wire `.agent plan` to clearly enforce read-only across both tool declarations and execution checks.
+- **Job 6.2 — Consolidate Background Jobs & Exit Cleanup**
+  - *Files:* `agent/Execution.ps1`, `agent/Subagents.ps1`, `agent/ChatLoop.ps1`, `ui/LineEditor.ps1`
+  - *Change:*
+    - Delete `Invoke-GemmaBackgroundPowerShellStart`, `Get-GemmaBackgroundPowerShellOutput`, `Stop-GemmaBackgroundPowerShell`. Keep one unified `$script:GemmaBackgroundJobs` schema (`Kind = 'powershell'|'cmd'`).
+    - Update `Stop-AllGemmaBackgroundJobs` (rename/expand to `Stop-AllGemmaRuntimeResources`) to kill background `cmd` processes, stop/dispose background PS runspaces, stop active `$script:GemmaSubagentJobs`, and dispose `$script:GemCommandWarmupShell`.
+- **Job 6.3 — Fix Subagent Isolation & Environment Inheritance (`agent/Subagents.ps1`)**
+  - *Files:* `agent/Subagents.ps1`
+  - *Change:* Forward parent settings (`$script:GoogleSearchGrounding`, `$script:AgenticWebSearchEnabled`, `$script:Effort`, loaded user `settings.json`, API key index) to child runspaces, use `Join-Path` segments cleanly, and ensure `Ctrl+C` cancellation calls `Stop()` AND disposes cleanly without hanging `EndInvoke`.
+
+---
+
+### WP-7: Coding-Agent Tooling Upgrades (`agent/Tools.ps1`)
+- **Job 7.1 — Upgrade `read_file` with line numbers and safe default window**
+  - *Files:* `agent/Tools.ps1`
+  - *Change:* Format output with `1| ...` line numbers, default `limit` (e.g. 500 lines if omitted on huge files) with clear `"Showing lines X-Y of Z"` metadata so the agent knows how to paginate.
+- **Job 7.2 — Upgrade `edit_file` (`replace_all`, CRLF handling, diff output, better errors)**
+  - *Files:* `agent/Tools.ps1`
+  - *Change:* Add optional `replace_all` boolean parameter, return a concise snippet/summary of changed line numbers, and when `old_string` isn't found, return actionable context (e.g. nearest matching line hint or count of occurrences).
+- **Job 7.3 — Upgrade `glob_files` & `grep_files` noise filtering**
+  - *Files:* `agent/Tools.ps1`
+  - *Change:* Skip `.git`, `node_modules`, `bin`, `obj`, `.vs`, and binary extensions by default in `glob_files`/`grep_files` (with optional `include_ignored` flag), and add an optional `glob` / `include` filter parameter to `grep_files`.
+- **Job 7.4 — Resolve `web_search` vs `google_search` duplication on Antigravity**
+  - *Files:* `agent/Tools.ps1`, `providers/Antigravity.ps1`
+  - *Change:* On Antigravity with grounding ON, expose ONE search tool (`web_search` backed by native Antigravity Search, falling back to Tavily when grounding is OFF) instead of declaring both `web_search` and `google_search` with overlapping descriptions.
+
+---
+
+### WP-8: TUI, LineEditor & Command UX Polish
+- **Job 8.1 — Fix `LineEditor.ps1` status bar redraw & completion clearing**
+  - *Files:* `ui/LineEditor.ps1`, `ui/Theme.ps1`
+  - *Change:*
+    - Fix `Shift+Tab` agent cycling so `Draw-GemPromptStatus` refreshes immediately even if the buffer was empty (`$old -eq $new`), and pad/clear stale right-hand status text before redrawing a shorter status line.
+    - Unify `.cmdstyle` / slash-command handling between `ChatLoop.ps1`, `LineEditor.ps1`, and `Theme.ps1` (`.help` currently omits `.settings`, `.tab`, `.bg`, `.tasks`, `.kill`, `.proxy`, `.expand`, `.compact`, `.output`, `.speak`, `.stop`, `.ttsmodel` and still says `default/airi/plan` instead of `build/airi/plan`).
+    - Restore `Ctrl+O` output expand/collapse shortcut in `LineEditor.ps1`.
+- **Job 8.2 — Unify `Ctrl+V` and Bracketed Paste + Viewport-safe scrolling**
+  - *Files:* `ui/LineEditor.ps1`, `ui/Tui.ps1`
+  - *Change:*
+    - Make `Ctrl+V` paste run the exact same state cleanup (exit history search, dismiss completion menu, print `[pasted N line(s), M chars]` receipt) as bracketed paste.
+    - Increase `Read-GemBracketedPasteBody` chunk wait slightly (e.g., short retry loop up to 200 ms total before assuming missing end marker) so large/slow SSH/WT pastes don't drop the closing `ESC[201~`.
+    - Use `ui/Tui.ps1`'s `Get-GemTuiWindowHeight`/`Get-GemTuiWindowTop` in `Redraw` so long multiline edits scroll cleanly without disappearing below the visible window, and only clear below the prompt for completion menus (avoid erasing prior chat transcript when menu draws above).
+- **Job 8.3 — Lazy-load heavy optional subsystems**
+  - *Files:* `gemma.ps1`, `agent/ChatLoop.ps1`
+  - *Change:* Lazy-load `proxy/Translator.ps1` + `proxy/Server.ps1` (only on `-Serve` or `.proxy`) and `agent/Subagents.ps1` (only on `spawn_subagent` / `@agent` / `.bg @agent`) to speed up startup and `-p`/`-e` latency.
+
+---
+
+### WP-9: Comprehensive Offline Regression Tests (Matches `TODO.md`)
+Extend `tests/` with fast, offline, mocked tests covering every bug fixed above (plus PS 5.1 & PS 7 verification):
+- **Job 9.1:** `tests/Test-ToolCalls.ps1` — test `run_powershell` (foreground, `-Elevated` routing, background), `run_cmd`, `read_file` line numbers, `edit_file` (`replace_all`, CRLF fallback, failure hints), `grep_files` (`.git`/`node_modules` exclusion), and `screenshot` image attachment on OpenAI/NVIDIA/Gemini.
+- **Job 9.2:** `tests/Test-Permissions.ps1` — test unified `Resolve-GemmaToolApproval` across `ask`, `autopilot`, `plan` mode (`.chat plan` and `.agent plan`), agent frontmatter overrides, read-only classifier, and `$GemmaNoInteractivePrompts` subagent deferral.
+- **Job 9.3:** `tests/Test-CapabilitiesAndPayloads.ps1` — test `Test-GemmaModelSupportsVision` gating `.shot`/`.file`/`screenshot`, auto-downgrade of history images on non-vision models, image token estimation (`< 5000` tokens per image, not `base64/4`), OpenAI multi-call ID pairing, and `.model nvidia:<id>` switching.
+- **Job 9.4:** `tests/Test-TransportAndTurn.ps1` — test unified `HttpWebRequest` + SSE chunk parser + key rotation + `Endpoints.ps1` dead-host failover + context-overflow recovery (preserving current-turn image while trimming older turns) + Antigravity `/compact` via mocked HTTP listeners/responders.
+- **Job 9.5:** `tests/Test-SessionsAndSettings.ps1` — test `settings.json` startup reload, unique session IDs (proving `main.json` from prior run is never clobbered on turn 1), atomic replace, and prompt preservation during `Offload-GemmaCompletedTextAttachments`.
+
+---
+
+## Suggested Execution Sequence for the Agent
+1. **WP-0** (fixes active crashes & clears merge debris — gives a clean baseline)
+2. **WP-1** (guarantees Win7 + PS 5.1 safety & AST checking before larger refactors)
+3. **WP-3** (fixes `.shot` / NVIDIA multimodal incident, `screenshot` OpenAI/NVIDIA bug, `ModelPicker`, drops 7 MB `models.dev`)
+4. **WP-4 + WP-5** (unified transport, compiled `Turn.ps1`, image token estimation & overflow fixes)
+5. **WP-2 + WP-6 + WP-7 + WP-8** (settings persistence, session protection, unified permissions/jobs, coding tools, TUI polish)
+6. **WP-9** (lock everything down with offline tests run on both Windows PowerShell 5.1 and PowerShell 7)
