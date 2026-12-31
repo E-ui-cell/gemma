@@ -1,0 +1,73 @@
+# GEMMA
+
+GEMMA is a small, practical coding-agent assistant for the terminal. The goal
+is a familiar workflow with dependable tool turns, economical model requests,
+and sessions that can be continued later. The `gemma` and `gemma-lite`
+repositories and branches are references for useful behavior, not architecture
+constraints.
+
+## Project goals
+
+- Keep the everyday coding-agent loop clear: prompt, stream a response, inspect
+  or edit files, run tools with understandable permission controls, and
+  continue work from a saved session.
+- Use standard, recognizable slash commands where practical. Existing dot-form
+  commands remain compatible; common slash aliases exist today, with broader
+  alias consistency tracked in `TODO.md`.
+- Keep provider-specific API details behind small adapters and build bounded
+  request payloads without corrupting the conversation used for session
+  history.
+- Store sessions locally, support explicit resume and on-demand compaction,
+  and avoid persisting bulky media or provider-only reasoning/signature data
+  that is not needed to continue.
+- Prefer a simple, maintainable implementation over copying the current
+  `gemma.ps1` module layout. PowerShell remains the host; small Windows-native
+  C# helpers are an option for measured hot paths or OS integration.
+
+## Compatibility and scope
+
+- **Compatibility floor:** Windows 7 SP1 with Windows Management Framework
+  5.1 / Windows PowerShell 5.1, subject to the installed .NET Framework and
+  provider TLS requirements. Windows 10/11 and PowerShell 7 should continue to
+  work.
+- Keep the base install lightweight: do not require a separate native runtime
+  or third-party package just to start the assistant. Provider credentials and
+  network access are required only for the selected provider.
+- Use PowerShell 5.1-compatible syntax and APIs in the main program. Avoid
+  PowerShell 7-only syntax and APIs unless isolated behind an optional,
+  documented path.
+- Any C# helper must compile with the Windows/.NET tooling available to the
+  supported host, have a PowerShell fallback when reasonable, and avoid APIs
+  newer than the compatibility floor.
+- “Windows 7 compatible” is a goal, not a promise that every provider or
+  terminal supports every feature there. Clipboard, terminal rendering,
+  TLS, and model capabilities vary; report unsupported features clearly.
+- Preserve familiar existing workflows where possible, but do not add
+  `/copy` or `/paste` commands: use normal terminal selection and Ctrl+V
+  bracketed/legacy paste behavior instead.
+
+## Current shape
+
+The current implementation is PowerShell, with `gemma.ps1` as its entry point.
+Provider adapters live in `providers/`; turn, conversation, tool, settings,
+and session behavior is in `agent/`; terminal interaction is in `ui/`; and
+Windows-specific integration is in `windows/`. This organization describes
+today's code, not a requirement for the final architecture.
+
+Implemented foundations include provider streaming and tool calls, interactive
+completion and paste handling, `/shot` from clipboard memory, bounded
+request-time output/media projection, automatic local session snapshots,
+`/resume`, and LLM-backed `/compact`. See [`TODO.md`](TODO.md) for the
+compatibility and feature checklist, including unfinished work.
+
+## Development
+
+Run tests with Windows PowerShell 5.1 or PowerShell 7 from the repository root:
+
+```powershell
+.\tests\Test-FixPass.ps1
+.\tests\Test-TuiFix.ps1
+```
+
+PowerShell syntax and behavior changes should be checked on Windows PowerShell
+5.1 as well as PowerShell 7 when possible.
