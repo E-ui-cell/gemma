@@ -11,7 +11,9 @@ param(
 )
 
 $script:GemmaRoot = $PSScriptRoot
-$script:GemmaStartupProfile = ([string]$env:MIRA_PROFILE_STARTUP -eq '1')
+$startupProfileValue = [string]$env:GEMMA_PROFILE_STARTUP
+if ([string]::IsNullOrWhiteSpace($startupProfileValue)) { $startupProfileValue = [string]$env:MIRA_PROFILE_STARTUP }
+$script:GemmaStartupProfile = ($startupProfileValue -eq '1')
 if ($script:GemmaStartupProfile) {
     $script:GemmaStartupStopwatch = [Diagnostics.Stopwatch]::StartNew()
 }
@@ -75,10 +77,10 @@ $Contents = New-Object System.Collections.ArrayList
 $script:NoSession = $false
 
 # Interactive input state
-$script:MiraInputHistory = New-Object 'System.Collections.Generic.List[string]'
-$script:MiraHistoryIndex = -1
-$script:MiraHistoryDraft = ''
-$script:MiraHistoryMax = $MIRA_MAX_HISTORY
+$script:GemmaInputHistory = New-Object 'System.Collections.Generic.List[string]'
+$script:GemmaHistoryIndex = -1
+$script:GemmaHistoryDraft = ''
+$script:GemmaHistoryMax = $GEMMA_MAX_HISTORY
 $script:GemCommands = @('.help','.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.resume','.shot','.model','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.speak','.stop','.replay','.kill','.agent','.cmdstyle','.settings','.chat','.toolhistory','.thinking','.tab','.bg','.tasks','.expand','.compact','.output','.proxy','.ttsmodel')
 
 . (Resolve-GemmaModule 'ui\Tui.ps1')

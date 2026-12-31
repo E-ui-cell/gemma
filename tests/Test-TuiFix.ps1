@@ -44,6 +44,24 @@ foreach ($file in @(Get-ChildItem -LiteralPath $GemmaRoot -Filter '*.ps1' -File 
 Assert-True ($parseErrors.Count -eq 0) ("parse clean ({0} files)" -f @(Get-ChildItem -LiteralPath $GemmaRoot -Filter '*.ps1' -File -Recurse).Count) ($parseErrors -join ' | ')
 
 # ---------------------------------------------------------------------------
+# T1b - internal runtime variables use the GEMMA namespace.
+# ---------------------------------------------------------------------------
+$legacyInternalVariables = New-Object 'System.Collections.Generic.List[string]'
+foreach ($file in @(Get-ChildItem -LiteralPath $GemmaRoot -Filter '*.ps1' -File -Recurse)) {
+    if ($file.FullName -eq $PSCommandPath) { continue }
+    $source = Get-Content -LiteralPath $file.FullName -Raw
+    if ([regex]::IsMatch($source, '\$(?:script:)?MIRA_[A-Za-z0-9_]+|\$script:Mira[A-Za-z0-9_]*|\$Mira[A-Za-z0-9_]*')) {
+        [void]$legacyInternalVariables.Add($file.FullName.Substring($GemmaRoot.Length).TrimStart('\', '/'))
+    }
+}
+Assert-True ($legacyInternalVariables.Count -eq 0) "internal variables use GEMMA namespace" ($legacyInternalVariables -join ', ')
+$defaultsSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'config/Defaults.ps1') -Raw
+Assert-True ($defaultsSource.Contains('$GEMMA_DEFAULT_MODEL')) "default model uses GEMMA namespace"
+$entrySource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'gemma.ps1') -Raw
+Assert-True ($entrySource.Contains('$env:GEMMA_PROFILE_STARTUP')) "startup profiling uses GEMMA environment name"
+Assert-True ($entrySource.Contains('$env:MIRA_PROFILE_STARTUP')) "startup profiling retains the legacy environment alias"
+
+# ---------------------------------------------------------------------------
 # T2 - load every module in the exact gemma.ps1 order.
 # ---------------------------------------------------------------------------
 Write-Host "[T2] Module load in gemma.ps1 order" -ForegroundColor Cyan
@@ -201,11 +219,11 @@ try {
 # T7 - shared request projection bounds tool output without mutating history.
 # ---------------------------------------------------------------------------
 Write-Host "[T7] Shared payload projection" -ForegroundColor Cyan
-$oldKeepCount = $MIRA_TOOL_OUTPUT_KEEP_COUNT
-$oldKeepChars = $MIRA_TOOL_OUTPUT_KEEP_CHARS
+$oldKeepCount = $GEMMA_TOOL_OUTPUT_KEEP_COUNT
+$oldKeepChars = $GEMMA_TOOL_OUTPUT_KEEP_CHARS
 try {
-    $MIRA_TOOL_OUTPUT_KEEP_COUNT = 1
-    $MIRA_TOOL_OUTPUT_KEEP_CHARS = 200
+    $GEMMA_TOOL_OUTPUT_KEEP_COUNT = 1
+    $GEMMA_TOOL_OUTPUT_KEEP_CHARS = 200
     $payloadHistory = @(
         @{ role = 'model'; parts = @(@{ functionCall = @{ id = 'call-1'; name = 'read_file'; args = @{} } }) },
         @{ role = 'user'; parts = @(@{ functionResponse = @{ id = 'call-1'; name = 'read_file'; response = @{ output = ('x' * 300) } } }) },
@@ -220,8 +238,8 @@ try {
     Assert-True ([string]$payloadHistory[1].parts[0].functionResponse.response.output -eq ('x' * 300)) "shared projection does not mutate live session history"
     Assert-True ([string]$requestHistory[0].parts[0].functionCall.id -eq 'call-1' -and [string]$requestHistory[1].parts[0].functionResponse.id -eq 'call-1') "tool-call/response pairing remains intact"
 } finally {
-    $MIRA_TOOL_OUTPUT_KEEP_COUNT = $oldKeepCount
-    $MIRA_TOOL_OUTPUT_KEEP_CHARS = $oldKeepChars
+    $GEMMA_TOOL_OUTPUT_KEEP_COUNT = $oldKeepCount
+    $GEMMA_TOOL_OUTPUT_KEEP_CHARS = $oldKeepChars
 }
 
 # ---------------------------------------------------------------------------
@@ -338,8 +356,8 @@ Assert-True ($antigravitySource.Contains("-Method 'fetchAvailableModels' -Body @
 Assert-True (([regex]::Matches($antigravitySource, [regex]::Escape("Invoke-AntigravityPost -Method 'fetchAvailableModels'"))).Count -eq 1) "dead duplicated catalogue code is gone"
 
 $defaultsSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'config/Defaults.ps1') -Raw
-Assert-True ($defaultsSource.Contains('$MIRA_BRACKETED_PASTE')) "Defaults.ps1 documents MIRA_BRACKETED_PASTE"
-Assert-True ($defaultsSource.Contains('$MIRA_MODEL_CACHE_DISK')) "Defaults.ps1 documents MIRA_MODEL_CACHE_DISK"
+Assert-True ($defaultsSource.Contains('$GEMMA_BRACKETED_PASTE')) "Defaults.ps1 documents GEMMA_BRACKETED_PASTE"
+Assert-True ($defaultsSource.Contains('$GEMMA_MODEL_CACHE_DISK')) "Defaults.ps1 documents GEMMA_MODEL_CACHE_DISK"
 
 $turnSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Turn.ps1') -Raw
 Assert-True ($turnSource.Contains("-ForegroundColor Yellow")) "guard issues print as warnings, not red spam"

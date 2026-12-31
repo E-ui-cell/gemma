@@ -39,6 +39,9 @@ constraints.
 - Any C# helper must compile with the Windows/.NET tooling available to the
   supported host, have a PowerShell fallback when reasonable, and avoid APIs
   newer than the compatibility floor.
+- Internal script settings and state use the `$GEMMA_*` / `$script:Gemma*`
+  names. Existing `MIRA_*` environment-variable inputs remain accepted for
+  compatibility; they are external configuration, not internal state.
 - “Windows 7 compatible” is a goal, not a promise that every provider or
   terminal supports every feature there. Clipboard, terminal rendering,
   TLS, and model capabilities vary; report unsupported features clearly.
@@ -62,7 +65,18 @@ compatibility and feature checklist, including unfinished work.
 
 ## Development
 
-Run tests with Windows PowerShell 5.1 or PowerShell 7 from the repository root:
+`gemma.ps1` is the interactive TUI application, not a test harness. Do not
+launch it with no arguments to run a test: that starts the interactive editor
+and waits for input. Run the scripts under `tests/` for deterministic checks.
+For a manual non-interactive CLI smoke test, pass a prompt explicitly:
+
+```powershell
+.\gemma.ps1 -p "test prompt req"
+```
+
+That command can make a real provider request; use stubbed providers in
+automated tests rather than relying on live credentials or network services.
+Run the current focused test scripts with Windows PowerShell 5.1 or PowerShell 7:
 
 ```powershell
 .\tests\Test-FixPass.ps1

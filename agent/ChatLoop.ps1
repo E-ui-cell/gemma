@@ -130,13 +130,13 @@ while ($true) {
     }
     # MIRA INPUT HISTORY - record accepted input
     if (-not [string]::IsNullOrWhiteSpace($rawInput)) {
-        if ($script:MiraInputHistory.Count -ge $script:MiraHistoryMax) {
-            $script:MiraInputHistory.RemoveAt(0)
+        if ($script:GemmaInputHistory.Count -ge $script:GemmaHistoryMax) {
+            $script:GemmaInputHistory.RemoveAt(0)
         }
-        [void]$script:MiraInputHistory.Add($rawInput)
+        [void]$script:GemmaInputHistory.Add($rawInput)
     }
-    $script:MiraHistoryIndex = -1
-    $script:MiraHistoryDraft = ''
+    $script:GemmaHistoryIndex = -1
+    $script:GemmaHistoryDraft = ''
     $userParts = @()
 
     # ==========================================================================
@@ -494,7 +494,7 @@ while ($true) {
                 if ($cmdOutput) { Write-Host $cmdOutput -ForegroundColor Gray }
                 $modelCmdOutput = $cmdOutput
                 if ($fgLocalResult.error) { $modelCmdOutput += "`n[Error: $($fgLocalResult.error)]" }
-                if (-not $MIRA_TOOL_LIMITS_UNLIMITED -and $modelCmdOutput.Length -gt $MIRA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$MIRA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to the model]" }
+                if (-not $GEMMA_TOOL_LIMITS_UNLIMITED -and $modelCmdOutput.Length -gt $GEMMA_MAX_COMMAND_OUTPUT_CHARS) { $modelCmdOutput = $modelCmdOutput.Substring(0,$GEMMA_MAX_COMMAND_OUTPUT_CHARS) + "`n[Command output truncated before sending to the model]" }
                 $userParts = @( @{ text = "Executed PowerShell Command: $commandToRun`nOutput:`n$modelCmdOutput" } )
             }
         } catch {
@@ -516,7 +516,7 @@ while ($true) {
             Add-Type -AssemblyName PresentationFramework
             $openFileDialog = New-Object Microsoft.Win32.OpenFileDialog
             $openFileDialog.Multiselect = $false
-            $openFileDialog.Title = "Select a file for Mira"
+            $openFileDialog.Title = "Select a file for GEMMA"
             if ($openFileDialog.ShowDialog() -eq $true) {
                 $filePath = $openFileDialog.FileName
                 $promptText = if ($isBinary) { "Analyze this attached file." } else { "Analyze this text/code." }

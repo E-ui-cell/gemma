@@ -201,7 +201,7 @@ function Invoke-GemmaProxyChat {
                 & $applyProxyParams $payload 'openai'
                 $keys = @(Get-NvidiaApiKeys)
                 if ($keys.Count -eq 0) { throw 'NVIDIA API key is not configured.' }
-                $rawResponse = Invoke-RestMethod -Uri (([string]$MIRA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions') -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
+                $rawResponse = Invoke-RestMethod -Uri (([string]$GEMMA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions') -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
                 if ($null -ne $rawResponse.usage) { $proxyUsage = @{ prompt_tokens = [int]$rawResponse.usage.prompt_tokens; completion_tokens = [int]$rawResponse.usage.completion_tokens } }
                 $contentText = [string]$rawResponse.choices[0].message.content
                 $reasoningText = [string]$rawResponse.choices[0].message.reasoning_content
@@ -336,9 +336,9 @@ function Start-GemmaProxyServer {
         [string]$HostAddress = '',
         [int]$Port = 0
     )
-    if (-not $HostAddress) { $HostAddress = if ($script:CliProxyHost) { [string]$script:CliProxyHost } elseif ($MIRA_PROXY_DEFAULT_HOST) { [string]$MIRA_PROXY_DEFAULT_HOST } else { '127.0.0.1' } }
-    if ($Port -le 0) { $Port = if ($script:CliProxyPort) { [int]$script:CliProxyPort } elseif ($MIRA_PROXY_DEFAULT_PORT) { [int]$MIRA_PROXY_DEFAULT_PORT } else { 11434 } }
-    $proxyToken = [string]$MIRA_PROXY_TOKEN
+    if (-not $HostAddress) { $HostAddress = if ($script:CliProxyHost) { [string]$script:CliProxyHost } elseif ($GEMMA_PROXY_DEFAULT_HOST) { [string]$GEMMA_PROXY_DEFAULT_HOST } else { '127.0.0.1' } }
+    if ($Port -le 0) { $Port = if ($script:CliProxyPort) { [int]$script:CliProxyPort } elseif ($GEMMA_PROXY_DEFAULT_PORT) { [int]$GEMMA_PROXY_DEFAULT_PORT } else { 11434 } }
+    $proxyToken = [string]$GEMMA_PROXY_TOKEN
     $isLoopback = ($HostAddress -in @('127.0.0.1', 'localhost', '::1'))
     if (-not $isLoopback -and -not $proxyToken) {
         throw 'Refusing non-loopback proxy bind without MIRA_PROXY_TOKEN. Set the env var or bind 127.0.0.1.'

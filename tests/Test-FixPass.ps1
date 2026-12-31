@@ -90,7 +90,7 @@ $script:Provider = 'nvidia'   # merged default provider
 $script:ChatMode = 'agent'
 $script:CommandMode = $false
 $script:AgenticWebSearchEnabled = $true
-$MIRA_INTENT_GATED_TOOLS = $false
+$GEMMA_INTENT_GATED_TOOLS = $false
 
 $fullSet = Get-GemmaToolConfiguration -InputText 'hello there'
 $fullNames = @(@($fullSet.Tools | ForEach-Object { $_.functionDeclarations } | ForEach-Object { [string]$_.name }))
@@ -98,11 +98,11 @@ foreach ($expected in @('run_powershell', 'run_cmd', 'read_file', 'glob_files', 
     Assert-True ($fullNames -contains $expected) ("full toolset declares {0} (no-intent input)" -f $expected)
 }
 
-$MIRA_INTENT_GATED_TOOLS = $true
+$GEMMA_INTENT_GATED_TOOLS = $true
 $gatedSet = Get-GemmaToolConfiguration -InputText 'hello there'
 $gatedNames = @(@($gatedSet.Tools | ForEach-Object { $_.functionDeclarations } | ForEach-Object { [string]$_.name }))
-Assert-True (-not ($gatedNames -contains 'run_powershell')) "gating restored with MIRA_INTENT_GATED_TOOLS=true (no-intent input)"
-$MIRA_INTENT_GATED_TOOLS = $false
+Assert-True (-not ($gatedNames -contains 'run_powershell')) "gating restored with GEMMA_INTENT_GATED_TOOLS=true (no-intent input)"
+$GEMMA_INTENT_GATED_TOOLS = $false
 
 # Command mode must never declare tools.
 $script:CommandMode = $true

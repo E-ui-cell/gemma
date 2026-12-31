@@ -2,12 +2,12 @@
 # Local proxy / OpenAI-compatible client provider (4-proxy-review): lets GEMMA
 # itself consume local models or any OpenAI-compatible gateway (Ollama on
 # :11434/v1, LM Studio, the bundled GEMMA proxy, OpenAI-compatible routers).
-# Base URL: $MIRA_PROXY_CLIENT_URL / $env:MIRA_PROXY_URL
+# Base URL: $GEMMA_PROXY_CLIENT_URL / $env:MIRA_PROXY_URL
 # (default http://127.0.0.1:11434/v1). Optional bearer: $env:MIRA_PROXY_API_KEY.
 
 function Get-GemmaProxyClientBaseUrl {
     if ($env:MIRA_PROXY_URL) { return ([string]$env:MIRA_PROXY_URL).TrimEnd('/') }
-    if ($MIRA_PROXY_CLIENT_URL) { return ([string]$MIRA_PROXY_CLIENT_URL).TrimEnd('/') }
+    if ($GEMMA_PROXY_CLIENT_URL) { return ([string]$GEMMA_PROXY_CLIENT_URL).TrimEnd('/') }
     return 'http://127.0.0.1:11434/v1'
 }
 
@@ -15,7 +15,7 @@ function Get-GemmaProxyClientHeaders {
     $headers = @{}
     $proxyClientKey = ''
     if ($env:MIRA_PROXY_API_KEY) { $proxyClientKey = [string]$env:MIRA_PROXY_API_KEY }
-    elseif ($MIRA_PROXY_CLIENT_API_KEY) { $proxyClientKey = [string]$MIRA_PROXY_CLIENT_API_KEY }
+    elseif ($GEMMA_PROXY_CLIENT_API_KEY) { $proxyClientKey = [string]$GEMMA_PROXY_CLIENT_API_KEY }
     if ($proxyClientKey) { $headers['Authorization'] = 'Bearer ' + $proxyClientKey }
     return $headers
 }

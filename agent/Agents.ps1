@@ -248,15 +248,15 @@ function Set-GemmaActiveAgent {
     }
     $script:GemmaActiveAgent = $agent
     $script:ActiveAgentName = $agent.Name
-    if ($agent.Effort) { $script:Effort = $agent.Effort.ToLowerInvariant() } else { $script:Effort = [string]$MIRA_DEFAULT_EFFORT }
-    if ($agent.Thinking) { $script:ThinkingFoldMode = $agent.Thinking.ToLowerInvariant() } else { $script:ThinkingFoldMode = [string]$MIRA_THINKING_FOLD_MODE }
-    if ($null -ne $agent.Temperature) { $MIRA_TEMPERATURE = $agent.Temperature }
-    elseif ($null -ne $script:GemmaDefaultTemperature) { $MIRA_TEMPERATURE = $script:GemmaDefaultTemperature }
+    if ($agent.Effort) { $script:Effort = $agent.Effort.ToLowerInvariant() } else { $script:Effort = [string]$GEMMA_DEFAULT_EFFORT }
+    if ($agent.Thinking) { $script:ThinkingFoldMode = $agent.Thinking.ToLowerInvariant() } else { $script:ThinkingFoldMode = [string]$GEMMA_THINKING_FOLD_MODE }
+    if ($null -ne $agent.Temperature) { $GEMMA_TEMPERATURE = $agent.Temperature }
+    elseif ($null -ne $script:GemmaDefaultTemperature) { $GEMMA_TEMPERATURE = $script:GemmaDefaultTemperature }
     $script:GemmaActiveAgentSteps = $agent.Steps
     if ($null -ne $agent.Steps -and [int]$agent.Steps -gt 0) {
-        $MIRA_MAX_TOOL_ROUNDS = [int]$agent.Steps
+        $GEMMA_MAX_TOOL_ROUNDS = [int]$agent.Steps
     } elseif ($null -ne $script:GemmaDefaultMaxToolRounds) {
-        $MIRA_MAX_TOOL_ROUNDS = [int]$script:GemmaDefaultMaxToolRounds
+        $GEMMA_MAX_TOOL_ROUNDS = [int]$script:GemmaDefaultMaxToolRounds
     }
     if ($null -ne $SystemInstruction -and $null -ne $SystemInstruction.parts -and @($SystemInstruction.parts).Count -gt 0) {
         if (-not [string]::IsNullOrWhiteSpace($agent.Prompt)) {
@@ -264,7 +264,7 @@ function Set-GemmaActiveAgent {
             if (Get-Command Get-GemmaSystemPromptText -ErrorAction SilentlyContinue) { $text = Get-GemmaSystemPromptText -BasePrompt $text }
             $SystemInstruction.parts[0].text = $text
         } else {
-            $defaultPromptText = [string]$MIRA_DEFAULT_SYSTEM_PROMPT
+            $defaultPromptText = [string]$GEMMA_DEFAULT_SYSTEM_PROMPT
             if (Get-Command Get-GemmaSystemPromptText -ErrorAction SilentlyContinue) { $defaultPromptText = Get-GemmaSystemPromptText -BasePrompt $defaultPromptText }
             $SystemInstruction.parts[0].text = $defaultPromptText
         }

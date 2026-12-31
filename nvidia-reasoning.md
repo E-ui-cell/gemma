@@ -49,7 +49,7 @@ Two different defaults exist in the codebase:
    - Returns: `nvidia/nemotron-3-nano-30b-a3b`
    - Status: **NOT in current catalog** (33 models fetched above)
 
-2. **`config\Defaults.ps1` — `$MIRA_NVIDIA_DEFAULT_MODEL`**
+2. **`config\Defaults.ps1` — `$GEMMA_NVIDIA_DEFAULT_MODEL`**
    - Value: `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`
    - Status: **In current catalog**, but does **not** declare `supports_thinking`
 

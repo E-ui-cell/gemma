@@ -8,8 +8,8 @@ function Get-GemmaNvidiaApiKeys {
 }
 
 function Get-GemmaNvidiaDefaultModel {
-    if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_NVIDIA_DEFAULT_MODEL)) {
-        return [string]$MIRA_NVIDIA_DEFAULT_MODEL
+    if (-not [string]::IsNullOrWhiteSpace([string]$GEMMA_NVIDIA_DEFAULT_MODEL)) {
+        return [string]$GEMMA_NVIDIA_DEFAULT_MODEL
     }
     return 'nvidia/nemotron-3-nano-30b-a3b'
 }
@@ -287,8 +287,8 @@ function Build-GemmaNvidiaChatPayload {
         # send nothing and let the API decide.
     }
 
-    if ($null -ne $MIRA_NVIDIA_MAX_TOKENS) { $payload.max_tokens = [int]$MIRA_NVIDIA_MAX_TOKENS }
-    if ($null -ne $MIRA_NVIDIA_TEMPERATURE) { $payload.temperature = [double]$MIRA_NVIDIA_TEMPERATURE }
+    if ($null -ne $GEMMA_NVIDIA_MAX_TOKENS) { $payload.max_tokens = [int]$GEMMA_NVIDIA_MAX_TOKENS }
+    if ($null -ne $GEMMA_NVIDIA_TEMPERATURE) { $payload.temperature = [double]$GEMMA_NVIDIA_TEMPERATURE }
     return $payload
 }
 
@@ -382,12 +382,12 @@ function Get-NvidiaModels {
     $lastFailure = ''
     $catalogResponse = $null
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
-        $keyIndex = ($script:MiraNvidiaApiKeyIndex + $offset) % $keys.Count
+        $keyIndex = ($script:GemmaNvidiaApiKeyIndex + $offset) % $keys.Count
         try {
-            $catalogResponse = Invoke-RestMethod -Uri ($MIRA_NVIDIA_BASE_URL + '/models') -Method Get -Headers @{
+            $catalogResponse = Invoke-RestMethod -Uri ($GEMMA_NVIDIA_BASE_URL + '/models') -Method Get -Headers @{
                 Authorization = ('Bearer ' + [string]$keys[$keyIndex])
             } -TimeoutSec 20 -ErrorAction Stop
-            $script:MiraNvidiaApiKeyIndex = $keyIndex
+            $script:GemmaNvidiaApiKeyIndex = $keyIndex
             break
         } catch {
             $lastFailure = [string]$_.Exception.Message
@@ -398,7 +398,7 @@ function Get-NvidiaModels {
     }
     if ($null -eq $catalogResponse) {
         try {
-            $catalogResponse = Invoke-RestMethod -Uri ($MIRA_NVIDIA_BASE_URL + '/models') -Method Get -TimeoutSec 30 -ErrorAction Stop
+            $catalogResponse = Invoke-RestMethod -Uri ($GEMMA_NVIDIA_BASE_URL + '/models') -Method Get -TimeoutSec 30 -ErrorAction Stop
         } catch {
             $lastFailure = [string]$_.Exception.Message
             $catalogResponse = $null

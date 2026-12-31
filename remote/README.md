@@ -41,9 +41,9 @@ runner (usually a new IP) normally resets it.
 `config/Defaults.ps1` already points at the runner:
 
 ```powershell
-$MIRA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
-$MIRA_OPENCODE_SERVER_PASSWORD = $null
-$MIRA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
+$GEMMA_OPENCODE_SERVER_URL = 'http://win-opencode:28895'
+$GEMMA_OPENCODE_SERVER_PASSWORD = $null
+$GEMMA_OPENCODE_PASSWORD_URL = 'http://win-opencode:28896/service.json'
 ```
 
 When the password is not configured, GEMMA fetches it from the password
@@ -54,8 +54,8 @@ Overrides, highest priority first:
 
 1. `OPENCODE_SERVER_URL` / `OPENCODE_SERVER_PASSWORD` /
    `OPENCODE_SERVER_PASSWORD_URL` environment variables
-2. `$MIRA_OPENCODE_SERVER_URL` / `$MIRA_OPENCODE_SERVER_PASSWORD` /
-   `$MIRA_OPENCODE_PASSWORD_URL`
+2. `$GEMMA_OPENCODE_SERVER_URL` / `$GEMMA_OPENCODE_SERVER_PASSWORD` /
+   `$GEMMA_OPENCODE_PASSWORD_URL`
 3. `service.json` (`~/.local/state/opencode/service.json`, then
    `~/.config/opencode/service.json`)
 4. Automatic local port discovery
@@ -67,7 +67,7 @@ When an explicit URL is configured, GEMMA never starts a local OpenCode server.
 
 The free models expose named variants (`low`, `high`, `max`, ...) that set the
 upstream reasoning effort. GEMMA resolves `.effort` (or
-`$MIRA_OPENCODE_EFFORT`) and sends the closest variant the selected model has
+`$GEMMA_OPENCODE_EFFORT`) and sends the closest variant the selected model has
 on the session's model reference:
 
 ```

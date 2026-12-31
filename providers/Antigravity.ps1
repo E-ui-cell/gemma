@@ -287,7 +287,7 @@ function Invoke-GemmaAuthCommand {
 }
 
 function Get-GemmaSearchModelCandidates {
-    param([string]$PreferredModel = $MIRA_SEARCH_MODEL)
+    param([string]$PreferredModel = $GEMMA_SEARCH_MODEL)
 
     # Discover Search-capable models for the separate research agent used by
     # Gemini API web_search. This is not used to filter Antigravity chat models.
@@ -314,7 +314,7 @@ function Get-GemmaSearchModelCandidates {
 function Invoke-GemmaAntigravitySearchRequest {
     param(
         [System.Collections.IDictionary]$Payload,
-        [string]$Model = $MIRA_SEARCH_MODEL
+        [string]$Model = $GEMMA_SEARCH_MODEL
     )
     $models = @(Get-GemmaSearchModelCandidates -PreferredModel $Model)
     if ($models.Count -eq 0) { throw 'Google did not advertise any Search-capable Antigravity models for this account.' }
@@ -575,8 +575,8 @@ function Invoke-GemmaAntigravityGoogleSearchPreflight {
     if ([string]::IsNullOrWhiteSpace($researchText)) {
         throw "Selected Antigravity model '$script:MODEL' returned grounding metadata but no readable research. No ungrounded answer was generated."
     }
-    if ($researchText.Length -gt $MIRA_MAX_SEARCH_OUTPUT_CHARS) {
-        $researchText = $researchText.Substring(0,$MIRA_MAX_SEARCH_OUTPUT_CHARS) + [Environment]::NewLine + '[Grounded Search context truncated]'
+    if ($researchText.Length -gt $GEMMA_MAX_SEARCH_OUTPUT_CHARS) {
+        $researchText = $researchText.Substring(0,$GEMMA_MAX_SEARCH_OUTPUT_CHARS) + [Environment]::NewLine + '[Grounded Search context truncated]'
     }
 
     # Add verified Search material to the current user message. The answer
@@ -593,7 +593,7 @@ function Invoke-GemmaAntigravityGoogleSearchPreflight {
 
 
 function Invoke-GemmaWebSearch {
-    param([string]$Query,[string]$SearchModel = $MIRA_SEARCH_MODEL)
+    param([string]$Query,[string]$SearchModel = $GEMMA_SEARCH_MODEL)
     if (-not (Test-Path -LiteralPath (Get-AntigravityTokenPath))) { throw 'Web search requires Antigravity OAuth. Run .auth login.' }
     if ([string]::IsNullOrWhiteSpace($Query)) { throw 'web_search requires a non-empty query.' }
 
@@ -634,7 +634,7 @@ function Invoke-GemmaWebSearch {
     if ($queries.Count -gt 0) { if ($research) { $research += "`n`n" }; $research += "Google Search queries:`n" + [string]::Join("`n",$queries) }
     if ($sources.Count -gt 0) { if ($research) { $research += "`n`n" }; $research += "Google Search sources:`n" + [string]::Join("`n",$sources) }
     if ([string]::IsNullOrWhiteSpace($research)) { throw "Model '$searchModel' returned grounding metadata but no readable research or sources." }
-    if ($research.Length -gt $MIRA_MAX_SEARCH_OUTPUT_CHARS) { $research = $research.Substring(0,$MIRA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]" }
+    if ($research.Length -gt $GEMMA_MAX_SEARCH_OUTPUT_CHARS) { $research = $research.Substring(0,$GEMMA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]" }
     return @{ query=$Query; research=$research; sources=@($sources); search_queries=@($metadata.webSearchQueries); search_model=$searchModel }
 }
 
@@ -746,8 +746,8 @@ function Invoke-GemmaTavilyWebSearch {
         }
     )
     $content = if ($resultArray.Count -eq 0) { 'No search results found. Please try a different query.' } else { [string]::Join("`n`n", $sections) }
-    if ($content.Length -gt $MIRA_MAX_SEARCH_OUTPUT_CHARS) {
-        $content = $content.Substring(0, $MIRA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]"
+    if ($content.Length -gt $GEMMA_MAX_SEARCH_OUTPUT_CHARS) {
+        $content = $content.Substring(0, $GEMMA_MAX_SEARCH_OUTPUT_CHARS) + "`n[Search results truncated]"
     }
 
     return @{
@@ -767,7 +767,7 @@ function Invoke-GemmaWebSearchWithProvider {
 
     if ([string]::IsNullOrWhiteSpace($Query)) { throw 'web_search requires a non-empty query.' }
     if (-not [bool]$script:AgenticWebSearchEnabled) {
-        throw 'web_search is disabled by MIRA_ENABLE_AGENTIC_WEB_SEARCH.'
+        throw 'web_search is disabled by GEMMA_ENABLE_AGENTIC_WEB_SEARCH.'
     }
 
     $provider = ([string]$Provider).Trim().ToLowerInvariant()
@@ -798,7 +798,7 @@ function Invoke-GemmaWebSearchWithProvider {
         # Antigravity grounds natively with its own selected chat model.
         # Other providers (gemini API, no grounding on free tier) delegate to
         # the dedicated search model.
-        $searchModelArg = if ([string]$script:Provider -eq 'antigravity') { $script:MODEL } else { $MIRA_SEARCH_MODEL }
+        $searchModelArg = if ([string]$script:Provider -eq 'antigravity') { $script:MODEL } else { $GEMMA_SEARCH_MODEL }
         return Invoke-GemmaWebSearch -Query $Query -SearchModel $searchModelArg
     }
 
@@ -887,7 +887,7 @@ function Get-AntigravityProjectForTokenFile {
 
     $token = Get-AntigravityAccessToken -Path $TokenFile
     $metadata = @{ ideType = 'ANTIGRAVITY'; platform = 'PLATFORM_UNSPECIFIED'; pluginType = 'GEMINI' }
-    if ($MIRA_ANTIGRAVITY_IDENTITY -eq 'current') { $metadata['ideVersion'] = '2.39.0' }
+    if ($GEMMA_ANTIGRAVITY_IDENTITY -eq 'current') { $metadata['ideVersion'] = '2.39.0' }
     $body = @{ metadata = $metadata }
     $loaded = $null
     try { $loaded = Invoke-AntigravityPost -Method 'loadCodeAssist' -Body $body -AccessToken $token -TimeoutSec 25 }
@@ -939,7 +939,7 @@ function Get-AntigravityProjectForTokenFile {
 }
 
 function Get-AntigravityRequestUserAgent {
-    if ($MIRA_ANTIGRAVITY_IDENTITY -eq 'current') { return (Get-AntigravityWireUserAgent) }
+    if ($GEMMA_ANTIGRAVITY_IDENTITY -eq 'current') { return (Get-AntigravityWireUserAgent) }
     return 'antigravity'
 }
 
@@ -949,14 +949,14 @@ function Get-AntigravityTokenDirectories {
     $dirs.Add([System.IO.Path]::GetDirectoryName((Get-AntigravityTokenPath)))
     $dirs.Add([System.IO.Path]::Combine($homePath,'.gemini','antigravity-cli'))
     $dirs.Add([System.IO.Path]::Combine($homePath,'.gemini','agy'))
-    if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_ANTIGRAVITY_TOKEN_DIR)) { $dirs.Add([string]$MIRA_ANTIGRAVITY_TOKEN_DIR) }
+    if (-not [string]::IsNullOrWhiteSpace([string]$GEMMA_ANTIGRAVITY_TOKEN_DIR)) { $dirs.Add([string]$GEMMA_ANTIGRAVITY_TOKEN_DIR) }
     if (-not [string]::IsNullOrWhiteSpace($env:MIRA_ANTIGRAVITY_TOKEN_DIR)) { $dirs.Add([string]$env:MIRA_ANTIGRAVITY_TOKEN_DIR) }
     return @($dirs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
         ForEach-Object { [System.IO.Path]::GetFullPath($_) } | Sort-Object -Unique)
 }
 
 function Get-AntigravityTokenFileMask {
-    if (-not [string]::IsNullOrWhiteSpace([string]$MIRA_ANTIGRAVITY_TOKEN_MASK)) { return [string]$MIRA_ANTIGRAVITY_TOKEN_MASK }
+    if (-not [string]::IsNullOrWhiteSpace([string]$GEMMA_ANTIGRAVITY_TOKEN_MASK)) { return [string]$GEMMA_ANTIGRAVITY_TOKEN_MASK }
     if (-not [string]::IsNullOrWhiteSpace($env:MIRA_ANTIGRAVITY_TOKEN_MASK)) { return [string]$env:MIRA_ANTIGRAVITY_TOKEN_MASK }
     return 'antigravity-oauth-token*'
 }
@@ -964,7 +964,7 @@ function Get-AntigravityTokenFileMask {
 function Get-AntigravityWireUserAgent {
     # RFC 7230-clean product token (2-helper.md section 3): parentheses and
     # semicolons in the old hub UA break PS7 HttpClient header validation.
-    if ($MIRA_ANTIGRAVITY_IDENTITY -eq 'current') { return 'antigravity/2.39.0' }
+    if ($GEMMA_ANTIGRAVITY_IDENTITY -eq 'current') { return 'antigravity/2.39.0' }
     return 'antigravity/2.17.0'
 }
 

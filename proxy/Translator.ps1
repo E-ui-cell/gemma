@@ -593,8 +593,8 @@ function Test-GemmaProxyToolsValid {
 function Get-GemmaProxyModels {
     $models = New-Object 'System.Collections.Generic.List[object]'
     [void]$models.Add(@{ id = [string]$script:MODEL; object = 'model'; owned_by = [string]$script:Provider })
-    if ([string]$script:MODEL -ne [string]$MIRA_OPENAI_DEFAULT_MODEL -and @(Get-GemmaOpenAIApiKeys).Count -gt 0) {
-        [void]$models.Add(@{ id = [string]$MIRA_OPENAI_DEFAULT_MODEL; object = 'model'; owned_by = 'openai' })
+    if ([string]$script:MODEL -ne [string]$GEMMA_OPENAI_DEFAULT_MODEL -and @(Get-GemmaOpenAIApiKeys).Count -gt 0) {
+        [void]$models.Add(@{ id = [string]$GEMMA_OPENAI_DEFAULT_MODEL; object = 'model'; owned_by = 'openai' })
     }
     return @{ object = 'list'; data = @($models.ToArray()) }
 }

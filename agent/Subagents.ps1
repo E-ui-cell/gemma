@@ -2,7 +2,7 @@
 # Subagent runtime (hydrogen-rev step 9). Each subagent runs in an isolated
 # child runspace: independent $Contents, agent prompt/permissions/model from
 # agents/*.md, $GemmaNoInteractivePrompts = $true (mutating tools are deferred
-# proposals, never a blocking ReadKey). Depth capped by $MIRA_MAX_SUBAGENT_DEPTH.
+# proposals, never a blocking ReadKey). Depth capped by $GEMMA_MAX_SUBAGENT_DEPTH.
 # The child never writes to the parent console; results return as objects.
 
 if ($null -eq $script:GemmaSubagentJobs) { $script:GemmaSubagentJobs = @{} }
@@ -49,7 +49,7 @@ function Get-GemmaSubagentChildScript {
         [void](Set-GemmaActiveAgent -Name $AgentName -Quiet)
         $activeSteps = $null
         try { $activeSteps = (Get-GemmaAgent -Name $AgentName).Steps } catch {}
-        if ($null -ne $activeSteps -and [int]$activeSteps -gt 0) { $MIRA_MAX_TOOL_ROUNDS = [int]$activeSteps }
+        if ($null -ne $activeSteps -and [int]$activeSteps -gt 0) { $GEMMA_MAX_TOOL_ROUNDS = [int]$activeSteps }
         $Contents = [System.Collections.ArrayList]::new()
         $script:Contents = $Contents
         $rawInput = [string]$PromptText
@@ -75,7 +75,7 @@ function Invoke-GemmaSubagent {
         [bool]$Background = $false
     )
     $maxDepth = 2
-    if ($null -ne $MIRA_MAX_SUBAGENT_DEPTH) { $maxDepth = [int]$MIRA_MAX_SUBAGENT_DEPTH }
+    if ($null -ne $GEMMA_MAX_SUBAGENT_DEPTH) { $maxDepth = [int]$GEMMA_MAX_SUBAGENT_DEPTH }
     if ([int]$script:GemmaSubagentDepth -ge $maxDepth) {
         return @{ error = "Subagent depth limit ($maxDepth) reached; refusing to spawn '$Agent'." }
     }
@@ -91,8 +91,8 @@ function Invoke-GemmaSubagent {
     $qualifiedModel = $null
     if ($agentDef.Model -and $agentDef.Model -ne 'inherit') {
         $qualifiedModel = $agentDef.Model
-    } elseif ($MIRA_SUBAGENT_MODEL) {
-        $qualifiedModel = [string]$MIRA_SUBAGENT_MODEL
+    } elseif ($GEMMA_SUBAGENT_MODEL) {
+        $qualifiedModel = [string]$GEMMA_SUBAGENT_MODEL
     }
     if ($qualifiedModel -and (Get-Command Split-GemmaQualifiedModel -ErrorAction SilentlyContinue)) {
         $qualifiedSplit = Split-GemmaQualifiedModel -Value $qualifiedModel

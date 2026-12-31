@@ -51,7 +51,7 @@ function Save-GemmaModelCompletionCacheToDisk {
     # Tab completion starts warm instead of blocking on provider APIs. Model
     # IDs are not secrets; auth material is never written here.
     try {
-        if ([string]$MIRA_MODEL_CACHE_DISK -eq 'off') { return }
+        if ([string]$GEMMA_MODEL_CACHE_DISK -eq 'off') { return }
         $providersPayload = @{}
         $addEntry = {
             param([string]$ProviderId, [object]$At, [object]$Models)
@@ -90,7 +90,7 @@ function Save-GemmaModelCompletionCacheToDisk {
 
 function Load-GemmaModelCompletionCacheFromDisk {
     try {
-        if ([string]$MIRA_MODEL_CACHE_DISK -eq 'off') { return }
+        if ([string]$GEMMA_MODEL_CACHE_DISK -eq 'off') { return }
         $path = Get-GemmaModelCachePath
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
         $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -138,7 +138,7 @@ function Get-GemmaModelCatalog {
     $statuses = @{}
 
     # OpenAI is intentionally pinned to Luna for this application.
-    $openAIModel = [string]$MIRA_OPENAI_DEFAULT_MODEL
+    $openAIModel = [string]$GEMMA_OPENAI_DEFAULT_MODEL
     $openAIKeys = @(Get-GemmaOpenAIApiKeys)
     if (-not [string]::IsNullOrWhiteSpace($openAIModel) -and $openAIKeys.Count -gt 0) {
         Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'openai' -Item ([pscustomobject]@{
@@ -592,12 +592,12 @@ function Invoke-GemmaModelPicker {
         $requestedId = $requestedId -replace '^models/',''
 
         if (($null -eq $explicitProvider -or $explicitProvider -eq 'openai') -and
-            $requestedId -ieq [string]$MIRA_OPENAI_DEFAULT_MODEL) {
-            [void](Set-GemmaActiveModel -Provider 'openai' -Model ([string]$MIRA_OPENAI_DEFAULT_MODEL))
+            $requestedId -ieq [string]$GEMMA_OPENAI_DEFAULT_MODEL) {
+            [void](Set-GemmaActiveModel -Provider 'openai' -Model ([string]$GEMMA_OPENAI_DEFAULT_MODEL))
             return
         }
         if ($explicitProvider -eq 'openai') {
-            Write-Host ('[OpenAI is pinned to ' + [string]$MIRA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
+            Write-Host ('[OpenAI is pinned to ' + [string]$GEMMA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
             return
         }
         if ($null -ne $explicitProvider) {
@@ -631,7 +631,7 @@ function Invoke-GemmaModelPicker {
                 return
             }
             if ($explicitProvider -eq 'openai') {
-                Write-Host ('[OpenAI is pinned to ' + [string]$MIRA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
+                Write-Host ('[OpenAI is pinned to ' + [string]$GEMMA_OPENAI_DEFAULT_MODEL + '.]') -ForegroundColor Yellow
                 return
             }
             [void](Set-GemmaActiveModel -Provider $explicitProvider -Model $requestedId)
@@ -750,7 +750,7 @@ function Get-GemmaProviderCompletionModels {
         switch ($Provider) {
             'openai' {
                 if (@(Get-GemmaOpenAIApiKeys).Count -gt 0) {
-                    Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'openai' -Item ([pscustomobject]@{ name = [string]$MIRA_OPENAI_DEFAULT_MODEL })
+                    Add-GemmaModelCatalogEntry -List $models -Seen $seen -Provider 'openai' -Item ([pscustomobject]@{ name = [string]$GEMMA_OPENAI_DEFAULT_MODEL })
                 }
             }
             'antigravity' {

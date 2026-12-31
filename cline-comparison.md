@@ -7,7 +7,7 @@ handles context economy versus GEMMA, and what was ported into GEMMA's PowerShel
 
 | Aspect | Cline | GEMMA (before) | GEMMA (after port) |
 |---|---|---|---|
-| Trigger | Compact at 90% of window (`COMPACTION_TRIGGER_RATIO`), provider-reported input tokens floor the char estimates | Trim only when configured (`$MIRA_CONTEXT_TOKENS`) or reactively after a 400 context error | Unchanged trigger, but proactive trimming now stops at **85% of the window** (`$MIRA_CONTEXT_TARGET_RATIO`, Cline's target-ratio pattern) so estimate error cannot bounce straight into another overflow |
+| Trigger | Compact at 90% of window (`COMPACTION_TRIGGER_RATIO`), provider-reported input tokens floor the char estimates | Trim only when configured (`$GEMMA_CONTEXT_TOKENS`) or reactively after a 400 context error | Unchanged trigger, but proactive trimming now stops at **85% of the window** (`$GEMMA_CONTEXT_TARGET_RATIO`, Cline's target-ratio pattern) so estimate error cannot bounce straight into another overflow |
 | What gets removed | Older messages replaced by a **summary of the dropped work** (`basic-compaction.ts` `<SYSTEM_NOTICE>` blocks; agentic mode optionally LLM-summarizes via `summarize-conversation.ts`) | Oldest whole turns **silently dropped** (`Limit-GemmaHistory`) - the model lost all trace of prior work | Oldest turns are dropped **and summarized** into one rolling `[compacted work summary]` note (deterministic, no LLM call): user requests, tool calls/results, last 3 assistant conclusions; later compactions merge into the same note instead of stacking |
 | Recent history protection | `findCutIndex` preserves ~20k recent tokens, never summarizes away the latest typed user prompt | Never trims the last turn (`Count -gt 1` guard) | Unchanged (equivalent protection) |
 | Manual compaction | `/condense` slash command | `Invoke-GemmaCompact` (LLM structured summary, manual) | Unchanged - the deterministic note covers the automatic path, the LLM summary remains for manual use |
@@ -16,7 +16,7 @@ handles context economy versus GEMMA, and what was ported into GEMMA's PowerShel
 
 | Aspect | Cline | GEMMA |
 |---|---|---|
-| Turn model | Each API call is an iteration; tool rounds append messages to one conversation; compaction runs before every request | One user turn = many API rounds (`$MIRA_MAX_TOOL_ROUNDS = 3200`); compaction runs before every request in `Turn.ps1` |
+| Turn model | Each API call is an iteration; tool rounds append messages to one conversation; compaction runs before every request | One user turn = many API rounds (`$GEMMA_MAX_TOOL_ROUNDS = 3200`); compaction runs before every request in `Turn.ps1` |
 | Recovery on overflow | `overflowRecovery` forces deterministic basic compaction (never LLM-dependent) after a provider context rejection | Reactive trim (`Limit-GemmaHistory -LimitTokens 4096 -Force`) + retry; self-heal path now detects note changes via `Get-GemmaHistoryNoteText` |
 | Result | Model keeps a trace of its own actions across compaction | Same, after the port |
 
@@ -24,7 +24,7 @@ handles context economy versus GEMMA, and what was ported into GEMMA's PowerShel
 
 | Aspect | Cline | GEMMA (before) | GEMMA (after port) |
 |---|---|---|---|
-| Tool result storage | Full in session, but **truncated to 2,000 chars** when serialized for compaction (`TOOL_RESULT_CHAR_LIMIT`, `FILE_CONTENT_CHAR_LIMIT`) | Full forever in history; only emergency trims | Request-time bounding: newest **6** tool results verbatim, older ones truncated to **2,000 chars** + stub (`ConvertTo-GemmaBoundedToolOutputs`, `$MIRA_TOOL_OUTPUT_KEEP_COUNT/_KEEP_CHARS`); shared history keeps full fidelity |
+| Tool result storage | Full in session, but **truncated to 2,000 chars** when serialized for compaction (`TOOL_RESULT_CHAR_LIMIT`, `FILE_CONTENT_CHAR_LIMIT`) | Full forever in history; only emergency trims | Request-time bounding: newest **6** tool results verbatim, older ones truncated to **2,000 chars** + stub (`ConvertTo-GemmaBoundedToolOutputs`, `$GEMMA_TOOL_OUTPUT_KEEP_COUNT/_KEEP_CHARS`); shared history keeps full fidelity |
 | Images | File/image blocks bounded similarly | `ConvertTo-GemmaBoundedContents` (opencode boundMedia pattern) | Unchanged |
 | Tool definitions | Provider-native tool schemas + model-tool routing | Gemini function declarations / OpenAI tools per provider | Unchanged |## 4. What Cline tells models (system prompt) - and what GEMMA now tells theirs
 
@@ -69,8 +69,8 @@ Ported into `config\Defaults.ps1`:
 
 ## Files changed by the port
 
-- `config\Defaults.ps1` - settings (`$MIRA_TOOL_OUTPUT_KEEP_COUNT/_KEEP_CHARS`,
-  `$MIRA_CONTEXT_TARGET_RATIO`), environment-block functions, prompt rules.
+- `config\Defaults.ps1` - settings (`$GEMMA_TOOL_OUTPUT_KEEP_COUNT/_KEEP_CHARS`,
+  `$GEMMA_CONTEXT_TARGET_RATIO`), environment-block functions, prompt rules.
 - `agent\Conversation.ps1` - `New-GemmaDroppedWorkSummary`,
   `Complete-GemmaCompactionNote`, `Get-GemmaHistoryNoteText`,
   `ConvertTo-GemmaBoundedToolOutputs`; `Limit-GemmaHistory` note insertion +

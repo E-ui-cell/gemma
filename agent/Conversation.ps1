@@ -11,10 +11,10 @@
     $value = if (-not [string]::IsNullOrWhiteSpace($OverrideValue)) { [string]$OverrideValue } else { [string]$script:Effort }
     $source = 'shared setting'
     $providerOverride = switch ($Provider) {
-        'openai' { $MIRA_OPENAI_EFFORT }
-        'gemini' { $MIRA_GEMINI_EFFORT }
-        'antigravity' { $MIRA_ANTIGRAVITY_EFFORT }
-        'nvidia' { $MIRA_NVIDIA_EFFORT }
+        'openai' { $GEMMA_OPENAI_EFFORT }
+        'gemini' { $GEMMA_GEMINI_EFFORT }
+        'antigravity' { $GEMMA_ANTIGRAVITY_EFFORT }
+        'nvidia' { $GEMMA_NVIDIA_EFFORT }
     }
     # The provider config value is a startup default only. 'default' is inert (it
     # means "use the API default"), so it never overrides a real runtime choice;
@@ -28,8 +28,8 @@
     }
 
     if ($Provider -eq 'openai' -and $Model -ieq 'gpt-6-luna' -and
-        -not [string]::IsNullOrWhiteSpace([string]$MIRA_OPENAI_LUNA_EFFORT)) {
-        $value = [string]$MIRA_OPENAI_LUNA_EFFORT
+        -not [string]::IsNullOrWhiteSpace([string]$GEMMA_OPENAI_LUNA_EFFORT)) {
+        $value = [string]$GEMMA_OPENAI_LUNA_EFFORT
         $source = 'gpt-6-luna model override'
     }
 
@@ -383,9 +383,9 @@ function ConvertTo-GemmaRequestContents {
     }
     if ($imageParts.Count -eq 0) { return $ContentsObject }
 
-    $trigger = [int]$MIRA_MEDIA_TRIGGER_BYTES
-    $target = [int]$MIRA_MEDIA_TARGET_BYTES
-    $maxCount = [int]$MIRA_MEDIA_MAX_COUNT
+    $trigger = [int]$GEMMA_MEDIA_TRIGGER_BYTES
+    $target = [int]$GEMMA_MEDIA_TARGET_BYTES
+    $maxCount = [int]$GEMMA_MEDIA_MAX_COUNT
     $total = 0
     foreach ($ip in $imageParts) { $total += [int]$ip.size }
     $cut = 0; $kept = 0
@@ -432,9 +432,9 @@ function ConvertTo-GemmaRequestContents {
 }
 function ConvertTo-GemmaBoundedContents {
     param([object]$ContentsObject)
-    $trigger = [int]$MIRA_MEDIA_TRIGGER_BYTES
-    $target = [int]$MIRA_MEDIA_TARGET_BYTES
-    $maxCount = [int]$MIRA_MEDIA_MAX_COUNT
+    $trigger = [int]$GEMMA_MEDIA_TRIGGER_BYTES
+    $target = [int]$GEMMA_MEDIA_TARGET_BYTES
+    $maxCount = [int]$GEMMA_MEDIA_MAX_COUNT
     $imageParts = New-Object System.Collections.Generic.List[object]
     foreach ($turn in @($ContentsObject)) {
         foreach ($part in @($turn.parts)) {
@@ -500,8 +500,8 @@ function Get-GemmaContextTokenLimit {
     # Automatic by default: an empty/missing entry returns $null, which disables
     # proactive trimming. Reactive recovery (trim + retry on a context-length
     # error) always runs regardless, so no configuration is required. A model or
-    # provider entry in $MIRA_CONTEXT_TOKENS opts into proactive trimming.
-    $table = if ($null -ne $MIRA_CONTEXT_TOKENS -and $MIRA_CONTEXT_TOKENS -is [hashtable]) { $MIRA_CONTEXT_TOKENS } else { @{} }
+    # provider entry in $GEMMA_CONTEXT_TOKENS opts into proactive trimming.
+    $table = if ($null -ne $GEMMA_CONTEXT_TOKENS -and $GEMMA_CONTEXT_TOKENS -is [hashtable]) { $GEMMA_CONTEXT_TOKENS } else { @{} }
     if ($null -ne $Model -and $table.ContainsKey($Model) -and $null -ne $table[$Model]) { return [int]$table[$Model] }
     if ($null -ne $Provider -and $table.ContainsKey($Provider) -and $null -ne $table[$Provider]) { return [int]$table[$Provider] }
     # No explicit override: ask the provider for the model's real context window.
@@ -653,8 +653,8 @@ function ConvertTo-GemmaBoundedToolOutputs {
     # pattern): the newest tool results are sent verbatim; older ones are
     # truncated to a small stub so long tool loops cannot eat the window.
     # The shared history is never mutated - only the request projection.
-    $keepCount = [int]$MIRA_TOOL_OUTPUT_KEEP_COUNT
-    $keepChars = [int]$MIRA_TOOL_OUTPUT_KEEP_CHARS
+    $keepCount = [int]$GEMMA_TOOL_OUTPUT_KEEP_COUNT
+    $keepChars = [int]$GEMMA_TOOL_OUTPUT_KEEP_CHARS
     if ($keepCount -lt 0) { $keepCount = 0 }
     if ($keepChars -lt 200) { $keepChars = 200 }
 
@@ -834,7 +834,7 @@ function Invoke-GemmaHistoryCompaction {
     # Leave headroom below the window (Cline's target-ratio pattern) so a
     # small estimate error does not bounce straight into a context overflow.
     $ratio = 0.85
-    if ($null -ne $MIRA_CONTEXT_TARGET_RATIO) { try { $ratio = [double]$MIRA_CONTEXT_TARGET_RATIO } catch { $ratio = 0.85 } }
+    if ($null -ne $GEMMA_CONTEXT_TARGET_RATIO) { try { $ratio = [double]$GEMMA_CONTEXT_TARGET_RATIO } catch { $ratio = 0.85 } }
     if ($ratio -lt 0.5 -or $ratio -gt 1.0) { $ratio = 0.85 }
     $limit = [Math]::Max(1024, [int]([double]$limit * $ratio))
     $before = $History.Count
@@ -886,7 +886,7 @@ function Invoke-GemmaSimpleCompletion {
         $json = $payload | ConvertTo-Json -Depth 30
         $keys = @(Get-GemmaOpenAIApiKeys)
         if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
-        $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
+        $key = [string]$keys[[int]($script:GemmaOpenAIApiKeyIndex % $keys.Count)]
         $response = Invoke-RestMethod -Uri 'https://api.openai.com/v1/responses' -Method Post `
             -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } `
             -Body $json -TimeoutSec 180 -ErrorAction Stop
@@ -907,17 +907,17 @@ function Invoke-GemmaSimpleCompletion {
     $json = $payload | ConvertTo-Json -Depth 30
     if ($usingOpenAI) {
         $keys = @(Get-GemmaOpenAIApiKeys); if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
-        $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
+        $key = [string]$keys[[int]($script:GemmaOpenAIApiKeyIndex % $keys.Count)]
         $resp = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } elseif ($usingNvidia) {
         $keys = @(Get-GemmaNvidiaApiKeys); if ($keys.Count -eq 0) { throw "No NVIDIA API key configured." }
-        $key = [string]$keys[[int]($script:MiraNvidiaApiKeyIndex % $keys.Count)]
+        $key = [string]$keys[[int]($script:GemmaNvidiaApiKeyIndex % $keys.Count)]
         $resp = Invoke-RestMethod -Uri "https://integrate.api.nvidia.com/v1/chat/completions" -Method Post -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } -Body $json -TimeoutSec 180 -ErrorAction Stop
         return [string]$resp.choices[0].message.content
     } else {
         $keys = @(Get-GeminiApiKeys); if ($keys.Count -eq 0) { throw "No Gemini API key configured." }
-        $key = [string]$keys[[int]($script:MiraGeminiApiKeyIndex % $keys.Count)]
+        $key = [string]$keys[[int]($script:GemmaGeminiApiKeyIndex % $keys.Count)]
         $model = [string]$script:MODEL
         $uri = "https://generativelanguage.googleapis.com/v1beta/models/$($model):generateContent"
         $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $json -TimeoutSec 180 -ErrorAction Stop
@@ -974,7 +974,7 @@ function Invoke-GemmaCompact {
     return [pscustomobject]@{ Changed = $true; Message = $msg; Summary = [string]$summary }
 }
 
-function Rollback-MiraTurn {
+function Rollback-GemmaTurn {
     param(
         [System.Collections.ArrayList]$History,
         [int]$StartCount
@@ -1164,7 +1164,7 @@ function Get-GemmaToolResultStatusText {
 function Invoke-GemmaPruneHistoryToolOutputs {
     param([Parameter(Mandatory = $true)][System.Collections.ArrayList]$History)
     $budget = 40000
-    if ($null -ne $MIRA_HISTORY_RECENT_TOOL_CHARS -and [int]$MIRA_HISTORY_RECENT_TOOL_CHARS -gt 0) { $budget = [int]$MIRA_HISTORY_RECENT_TOOL_CHARS }
+    if ($null -ne $GEMMA_HISTORY_RECENT_TOOL_CHARS -and [int]$GEMMA_HISTORY_RECENT_TOOL_CHARS -gt 0) { $budget = [int]$GEMMA_HISTORY_RECENT_TOOL_CHARS }
     $remaining = $budget
     for ($i = $History.Count - 1; $i -ge 0; $i--) {
         $turn = $History[$i]
@@ -1312,13 +1312,13 @@ function Save-GemmaToolOutputSpill {
         [string]$ToolName = 'tool'
     )
     $threshold = 8192
-    if ($null -ne $MIRA_TOOL_SPILL_THRESHOLD_CHARS -and [int]$MIRA_TOOL_SPILL_THRESHOLD_CHARS -gt 0) { $threshold = [int]$MIRA_TOOL_SPILL_THRESHOLD_CHARS }
+    if ($null -ne $GEMMA_TOOL_SPILL_THRESHOLD_CHARS -and [int]$GEMMA_TOOL_SPILL_THRESHOLD_CHARS -gt 0) { $threshold = [int]$GEMMA_TOOL_SPILL_THRESHOLD_CHARS }
     if ($Text.Length -le $threshold) { return @{ Spilled = $false; Text = $Text; Path = '' } }
     $dir = Join-Path (Join-Path $HOME '.gemma') 'tool-output'
     [void][IO.Directory]::CreateDirectory($dir)
     if (Get-Command Remove-GemmaStaleCacheFiles -ErrorAction SilentlyContinue) {
-        $maxMb = 100; if ($MIRA_TOOL_SPILL_MAX_MB) { $maxMb = [int]$MIRA_TOOL_SPILL_MAX_MB }
-        $ttl = 7; if ($MIRA_TOOL_SPILL_TTL_DAYS) { $ttl = [int]$MIRA_TOOL_SPILL_TTL_DAYS }
+        $maxMb = 100; if ($GEMMA_TOOL_SPILL_MAX_MB) { $maxMb = [int]$GEMMA_TOOL_SPILL_MAX_MB }
+        $ttl = 7; if ($GEMMA_TOOL_SPILL_TTL_DAYS) { $ttl = [int]$GEMMA_TOOL_SPILL_TTL_DAYS }
         Remove-GemmaStaleCacheFiles -Directory $dir -MaxMB $maxMb -TtlDays $ttl
     }
     $safeTool = ($ToolName -replace '[^\w-]', '_')

@@ -44,14 +44,14 @@
 
     $toolRounds = 0
 
-    $unlimitedTools = [bool]$MIRA_TOOL_LIMITS_UNLIMITED
-    $maxToolRounds = if ($unlimitedTools) { 0 } else { [int]$MIRA_MAX_TOOL_ROUNDS }
+    $unlimitedTools = [bool]$GEMMA_TOOL_LIMITS_UNLIMITED
+    $maxToolRounds = if ($unlimitedTools) { 0 } else { [int]$GEMMA_MAX_TOOL_ROUNDS }
 
     # opencode parity: per-agent step allowance (agent.info.steps) for this
     # user turn. On the final allowed step the runner appends a last-step
     # message to the request and refuses tool execution, so the turn always
     # ends with a text answer instead of a repeating tool loop.
-    $maxSteps = $MIRA_AGENT_MAX_STEPS
+    $maxSteps = $GEMMA_AGENT_MAX_STEPS
     # Active agent frontmatter `steps` (build = 32). 0/null stays unlimited.
     # Stored in script scope by Set-GemmaActiveAgent; a function-local copy would not survive.
     if ($null -ne $script:GemmaActiveAgentSteps) {
@@ -103,7 +103,7 @@
 
         $lastStep = ($null -ne $maxSteps -and [int]$maxSteps -gt 0 -and $toolRounds -ge [int]$maxSteps)
 
-        # 0 is the unlimited sentinel (MIRA_TOOL_LIMITS_UNLIMITED sets maxToolRounds to 0).
+        # 0 is the unlimited sentinel (GEMMA_TOOL_LIMITS_UNLIMITED sets maxToolRounds to 0).
         # toolRounds starts at 1, so `toolRounds -gt 0` stripped tools before the first request.
         if ($maxToolRounds -gt 0 -and $toolRounds -gt $maxToolRounds -and -not $lastStep) {
 
@@ -272,7 +272,7 @@
 
             if ($requestApiKeys.Count -eq 0) { throw 'OpenAI API key is not configured in the OpenAI candidate list in Defaults.ps1.' }
 
-            if ($null -ne $script:MiraOpenAIApiKeyIndex) { $requestKeyIndex = [int]($script:MiraOpenAIApiKeyIndex % $requestApiKeys.Count) }
+            if ($null -ne $script:GemmaOpenAIApiKeyIndex) { $requestKeyIndex = [int]($script:GemmaOpenAIApiKeyIndex % $requestApiKeys.Count) }
 
             $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
 
@@ -290,7 +290,7 @@
 
             if ($requestApiKeys.Count -eq 0) { throw 'NVIDIA NIM API key is not configured. Set NVIDIA_API_KEY (or NIM_API_KEY/NGC_API_KEY).' }
 
-            if ($null -ne $script:MiraNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:MiraNvidiaApiKeyIndex % $requestApiKeys.Count) }
+            if ($null -ne $script:GemmaNvidiaApiKeyIndex) { $requestKeyIndex = [int]($script:GemmaNvidiaApiKeyIndex % $requestApiKeys.Count) }
 
             $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
 
@@ -306,7 +306,7 @@
 
             if ($requestApiKeys.Count -eq 0) { throw 'Gemini API keys are not configured in the Gemini candidate list in Defaults.ps1.' }
 
-            if ($null -ne $script:MiraGeminiApiKeyIndex) { $requestKeyIndex = [int]($script:MiraGeminiApiKeyIndex % $requestApiKeys.Count) }
+            if ($null -ne $script:GemmaGeminiApiKeyIndex) { $requestKeyIndex = [int]($script:GemmaGeminiApiKeyIndex % $requestApiKeys.Count) }
 
             $jsonPayload = $payloadObj | ConvertTo-Json -Depth 30
 
@@ -3047,7 +3047,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($streamDisplayState.HasOutput) { Start-Sleep -Milliseconds 25 }
 
-                else { Start-Sleep -Milliseconds $MIRA_SPINNER_INTERVAL_MS }
+                else { Start-Sleep -Milliseconds $GEMMA_SPINNER_INTERVAL_MS }
 
             }
 
@@ -3137,7 +3137,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
 
 
-                Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+                Rollback-GemmaTurn -History $Contents -StartCount $turnStartCount
 
 
 
@@ -3233,13 +3233,13 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                     $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
 
-                    $script:MiraOpenAIApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    $script:GemmaOpenAIApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
 
                 } elseif ($requestProviderName -eq 'gemini' -and $requestApiKeys.Count -gt 1 -and
 
                     $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
 
-                    $script:MiraGeminiApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    $script:GemmaGeminiApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
 
                 }
 
@@ -3639,7 +3639,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:MiraOpenAIApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $script:GemmaOpenAIApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3661,7 +3661,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:MiraNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $script:GemmaNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3675,7 +3675,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:MiraGeminiApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                $script:GemmaGeminiApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3833,11 +3833,11 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             )
 
-            if (-not $unlimitedTools -and $functionCalls.Count -gt $MIRA_MAX_TOOL_CALLS_PER_RESPONSE) {
-                throw "Model returned $($functionCalls.Count) tool calls in one response; limit is $MIRA_MAX_TOOL_CALLS_PER_RESPONSE. No command from this batch was executed."
+            if (-not $unlimitedTools -and $functionCalls.Count -gt $GEMMA_MAX_TOOL_CALLS_PER_RESPONSE) {
+                throw "Model returned $($functionCalls.Count) tool calls in one response; limit is $GEMMA_MAX_TOOL_CALLS_PER_RESPONSE. No command from this batch was executed."
             }
-            if (-not $unlimitedTools -and (($turnToolCallCount + $functionCalls.Count) -gt $MIRA_MAX_TOOL_CALLS_PER_TURN)) {
-                throw "Tool-call limit for this turn ($MIRA_MAX_TOOL_CALLS_PER_TURN) would be exceeded. No command from this batch was executed."
+            if (-not $unlimitedTools -and (($turnToolCallCount + $functionCalls.Count) -gt $GEMMA_MAX_TOOL_CALLS_PER_TURN)) {
+                throw "Tool-call limit for this turn ($GEMMA_MAX_TOOL_CALLS_PER_TURN) would be exceeded. No command from this batch was executed."
             }
             $turnToolCallCount += $functionCalls.Count
 
@@ -3901,7 +3901,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                     if ($unlimitedTools) {
                         $limitedToolResult = [pscustomobject]@{ Result = $toolResult; UsedChars = 0; Truncated = $false }
                     } else {
-                        $remainingToolOutput = [Math]::Max(0,[int]$MIRA_MAX_TOOL_OUTPUT_CHARS_PER_TURN - $turnToolOutputChars)
+                        $remainingToolOutput = [Math]::Max(0,[int]$GEMMA_MAX_TOOL_OUTPUT_CHARS_PER_TURN - $turnToolOutputChars)
                         $limitedToolResult = Limit-GemmaToolResultOutput -ToolResult $toolResult -RemainingChars $remainingToolOutput
                     }
                     $toolResult = $limitedToolResult.Result
@@ -4080,7 +4080,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             } else {
 
-                $reply = Normalize-MiraReply ($replyTextParts -join "`n")
+                $reply = Normalize-GemmaReply ($replyTextParts -join "`n")
 
             }
 
@@ -4298,7 +4298,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
     catch {
 
-        Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
+        Rollback-GemmaTurn -History $Contents -StartCount $turnStartCount
 
         $errMsg = $_.Exception.Message
 

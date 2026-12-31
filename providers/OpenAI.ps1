@@ -117,10 +117,10 @@ function Build-GemmaOpenAIChatPayload {
     if ($tools.Count -gt 0) { $payload.tools = $tools; $payload.tool_choice = 'auto' }
     $effectiveEffort = Get-GemmaRequestEffort -Provider 'openai' -Model $script:MODEL
     $payload.reasoning_effort = $effectiveEffort
-    if ($null -ne $MIRA_OPENAI_MAX_COMPLETION_TOKENS) { $payload.max_completion_tokens = [int]$MIRA_OPENAI_MAX_COMPLETION_TOKENS }
+    if ($null -ne $GEMMA_OPENAI_MAX_COMPLETION_TOKENS) { $payload.max_completion_tokens = [int]$GEMMA_OPENAI_MAX_COMPLETION_TOKENS }
     # GPT-6 reasoning requests reject sampling controls such as temperature.
-    if ($effectiveEffort -eq 'none' -and $null -ne $MIRA_OPENAI_TEMPERATURE) { $payload.temperature = [double]$MIRA_OPENAI_TEMPERATURE }
-    if ($null -ne $MIRA_OPENAI_RESPONSE_FORMAT) { $payload.response_format = $MIRA_OPENAI_RESPONSE_FORMAT }
+    if ($effectiveEffort -eq 'none' -and $null -ne $GEMMA_OPENAI_TEMPERATURE) { $payload.temperature = [double]$GEMMA_OPENAI_TEMPERATURE }
+    if ($null -ne $GEMMA_OPENAI_RESPONSE_FORMAT) { $payload.response_format = $GEMMA_OPENAI_RESPONSE_FORMAT }
     return $payload
 }
 
@@ -321,17 +321,17 @@ function Build-GemmaOpenAIResponsesPayload {
 
     $effectiveEffort = Get-GemmaRequestEffort -Provider 'openai' -Model $script:MODEL
     $payload.reasoning = @{ effort = $effectiveEffort }
-    if ($null -ne $MIRA_OPENAI_MAX_COMPLETION_TOKENS) {
-        $payload.max_output_tokens = [int]$MIRA_OPENAI_MAX_COMPLETION_TOKENS
+    if ($null -ne $GEMMA_OPENAI_MAX_COMPLETION_TOKENS) {
+        $payload.max_output_tokens = [int]$GEMMA_OPENAI_MAX_COMPLETION_TOKENS
     }
-    if ($null -ne $MIRA_OPENAI_RESPONSE_FORMAT) {
-        $formatType = [string]$MIRA_OPENAI_RESPONSE_FORMAT.type
+    if ($null -ne $GEMMA_OPENAI_RESPONSE_FORMAT) {
+        $formatType = [string]$GEMMA_OPENAI_RESPONSE_FORMAT.type
         if ($formatType -eq 'json_object') {
             $payload.text = @{ format = @{ type = 'json_object' } }
         } elseif ($formatType -eq 'json_schema') {
             # Chat Completions nests schema settings under json_schema;
             # Responses expects name/schema/strict directly under text.format.
-            $schemaConfig = $MIRA_OPENAI_RESPONSE_FORMAT.json_schema
+            $schemaConfig = $GEMMA_OPENAI_RESPONSE_FORMAT.json_schema
             if ($null -ne $schemaConfig) {
                 $responsesFormat = [ordered]@{
                     type = 'json_schema'
@@ -345,7 +345,7 @@ function Build-GemmaOpenAIResponsesPayload {
                 $payload.text = @{ format = $responsesFormat }
             } else {
                 # Also accept a Responses-shaped setting for direct configuration.
-                $payload.text = @{ format = $MIRA_OPENAI_RESPONSE_FORMAT }
+                $payload.text = @{ format = $GEMMA_OPENAI_RESPONSE_FORMAT }
             }
         }
     }

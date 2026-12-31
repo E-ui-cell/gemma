@@ -107,7 +107,7 @@ plain text, and a suspicion that script code reaches the request payload.
 2. `agent/Tools.ps1` - the full toolset is declared by default for every
    provider (opencode parity). Intent-gated declarations were the direct cause
    of the model emitting tool calls as text when the keyword regexes missed.
-   `$MIRA_INTENT_GATED_TOOLS = $true` in `config/Defaults.ps1` restores the old
+   `$GEMMA_INTENT_GATED_TOOLS = $true` in `config/Defaults.ps1` restores the old
    gating. Also fixed the Antigravity override whose `$needsScreenshot = $true`
    was silently overwritten further down.
 3. `providers/Nvidia.ps1` - `stream_options.include_usage` is no longer sent
@@ -149,14 +149,14 @@ was fragile.
    I/O anymore: per-provider model lists are served stale-while-revalidate
    (any cached list answers instantly; refreshes happen via `.model` /
    `.model refresh`). Lists persist to `~/.gemma/model-completion-cache.json`
-   and warm-start the next session (`$MIRA_MODEL_CACHE_DISK = 'off'`
+   and warm-start the next session (`$GEMMA_MODEL_CACHE_DISK = 'off'`
    disables). Empty fetch results no longer poison the cache. The `.model`
    browse picker prints a one-line "[Fetching model catalogues...]" hint and
    falls back to the last known list when every provider fetch fails.
    Editor-side calls pass `-Quiet` so hints never scribble over menu geometry.
 4. `ui/LineEditor.ps1` - bracketed paste mode (DECSET 2004): enabled on
    entry for VT-capable terminals (WT_SESSION/ConEmu/TERM, gated by
-   `$MIRA_BRACKETED_PASTE`), disabled in a `finally` on every exit path. The
+   `$GEMMA_BRACKETED_PASTE`), disabled in a `finally` on every exit path. The
    ESC[200~ ... ESC[201~ payload is consumed with a state machine that
    flushes partial-marker confusion, caps runaway pastes at 2 MB, normalizes
    CRLF/CR to LF, expands tabs (so pasted indentation never triggers Tab
@@ -174,8 +174,8 @@ was fragile.
    while the user reads the banner, so the first `!<cmd>` Tab is instant
    (Get-Command over PATH took 1-3 s).
 6. `ui/Theme.ps1` - `.help` documents Ctrl+J (newline) and paste behavior.
-7. `config/Defaults.ps1` - new settings: `$MIRA_BRACKETED_PASTE`,
-   `$MIRA_PASTE_TAB_WIDTH`, `$MIRA_MODEL_CACHE_DISK`.
+7. `config/Defaults.ps1` - new settings: `$GEMMA_BRACKETED_PASTE`,
+   `$GEMMA_PASTE_TAB_WIDTH`, `$GEMMA_MODEL_CACHE_DISK`.
 
 Windows PowerShell 5.1 compatibility: no `??`, `?.`, ternaries or `-Parallel`;
 the warm-up uses `[powershell]::Create()` + a synchronized hashtable.

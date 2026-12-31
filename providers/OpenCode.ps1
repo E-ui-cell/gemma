@@ -1,6 +1,6 @@
 # WINDOWS POWERSHELL 5.1 / POWERSHELL 7+
 # OpenCode provider (hydrogen-rev step 6, 3-review Step 11). Local discovery:
-#   1. $env:MIRA_OPENCODE_SERVER_URL / $MIRA_OPENCODE_SERVER_URL (default $null)
+#   1. $env:MIRA_OPENCODE_SERVER_URL / $GEMMA_OPENCODE_SERVER_URL (default $null)
 #   2. ~/.gemma/opencode-service.json  { "url": "http://127.0.0.1:4096" } or { "port": 4096 }
 #   3. Probe 127.0.0.1:4096 /global/health (V1) and /health (legacy) (2s each)
 #   4. Windows netstat fallback: LISTENING pid whose process name is opencode*
@@ -10,7 +10,7 @@
 
 function Get-GemmaOpenCodeServerUrl {
     if ($env:MIRA_OPENCODE_SERVER_URL) { return ([string]$env:MIRA_OPENCODE_SERVER_URL).TrimEnd('/') }
-    if ($MIRA_OPENCODE_SERVER_URL) { return ([string]$MIRA_OPENCODE_SERVER_URL).TrimEnd('/') }
+    if ($GEMMA_OPENCODE_SERVER_URL) { return ([string]$GEMMA_OPENCODE_SERVER_URL).TrimEnd('/') }
     $servicePath = Join-Path (Join-Path $HOME '.gemma') 'opencode-service.json'
     if (Test-Path -LiteralPath $servicePath -PathType Leaf) {
         try {

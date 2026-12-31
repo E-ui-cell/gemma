@@ -86,7 +86,7 @@ function Invoke-GemmaSystemPromptCommand {
     }
 
     if ($value -ieq 'default') {
-        $SystemInstruction.parts[0].text = Get-GemmaSystemPromptText -BasePrompt $MIRA_DEFAULT_SYSTEM_PROMPT
+        $SystemInstruction.parts[0].text = Get-GemmaSystemPromptText -BasePrompt $GEMMA_DEFAULT_SYSTEM_PROMPT
         $script:ActiveSystemPromptName = 'default'
         Write-Host '[System prompt reset to default.]' -ForegroundColor Green
         return
@@ -136,8 +136,8 @@ function Add-GemmaUsageRecord {
         [string]$ErrorMessage = ''
     )
 
-    if ($null -eq $script:MiraUsageStats) {
-        $script:MiraUsageStats = @{
+    if ($null -eq $script:GemmaUsageStats) {
+        $script:GemmaUsageStats = @{
             StartedAt = Get-Date
             Requests = 0
             SuccessfulRequests = 0
@@ -152,7 +152,7 @@ function Add-GemmaUsageRecord {
         }
     }
 
-    $stats = $script:MiraUsageStats
+    $stats = $script:GemmaUsageStats
     if ($null -eq $stats.ProviderRateLimits) {
         $stats.ProviderRateLimits = @{}
         if ($null -ne $stats.OpenAIRateLimits -and $stats.OpenAIRateLimits.Count -gt 0) {
@@ -225,7 +225,7 @@ function Add-GemmaUsageRecord {
 }
 
 function Invoke-GemmaUsageCommand {
-    $stats = $script:MiraUsageStats
+    $stats = $script:GemmaUsageStats
     if ($null -eq $stats) {
         $stats = @{
             StartedAt = Get-Date
@@ -316,8 +316,8 @@ function Invoke-GemmaUsageCommand {
         'openai' {
             $activeKeys = @(Get-GemmaOpenAIApiKeys)
             $nextKeyIndex = 0
-            if ($null -ne $script:MiraOpenAIApiKeyIndex -and $activeKeys.Count -gt 0) {
-                $nextKeyIndex = [int]$script:MiraOpenAIApiKeyIndex % $activeKeys.Count
+            if ($null -ne $script:GemmaOpenAIApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:GemmaOpenAIApiKeyIndex % $activeKeys.Count
             }
             if ($activeKeys.Count -gt 0) {
                 Write-Host ("OpenAI key candidates: {0} configured | next slot {1}/{2}" -f
@@ -329,8 +329,8 @@ function Invoke-GemmaUsageCommand {
         'groq' {
             $activeKeys = @(Get-GroqApiKeys)
             $nextKeyIndex = 0
-            if ($null -ne $script:MiraGroqApiKeyIndex -and $activeKeys.Count -gt 0) {
-                $nextKeyIndex = [int]$script:MiraGroqApiKeyIndex % $activeKeys.Count
+            if ($null -ne $script:GemmaGroqApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:GemmaGroqApiKeyIndex % $activeKeys.Count
             }
             if ($activeKeys.Count -gt 0) {
                 Write-Host ("Groq API key candidates: {0} configured | next slot {1}/{2}" -f $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
@@ -342,8 +342,8 @@ function Invoke-GemmaUsageCommand {
             $activeKeys = @()
             if (Get-Command Get-NvidiaApiKeys -ErrorAction SilentlyContinue) { $activeKeys = @(Get-NvidiaApiKeys) }
             $nextKeyIndex = 0
-            if ($null -ne $script:MiraNvidiaApiKeyIndex -and $activeKeys.Count -gt 0) {
-                $nextKeyIndex = [int]$script:MiraNvidiaApiKeyIndex % $activeKeys.Count
+            if ($null -ne $script:GemmaNvidiaApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:GemmaNvidiaApiKeyIndex % $activeKeys.Count
             }
             if ($activeKeys.Count -gt 0) {
                 Write-Host ("NVIDIA API key candidates: {0} configured | next slot {1}/{2}" -f $activeKeys.Count,($nextKeyIndex + 1),$activeKeys.Count) -ForegroundColor DarkGray
@@ -357,7 +357,7 @@ function Invoke-GemmaUsageCommand {
             if ($openCodeUrl) {
                 Write-Host ("OpenCode server: {0}" -f $openCodeUrl) -ForegroundColor DarkGray
             } else {
-                Write-Host 'OpenCode server: not found (set MIRA_OPENCODE_SERVER_URL or start OpenCode locally).' -ForegroundColor Yellow
+                Write-Host 'OpenCode server: not found (set the existing MIRA_OPENCODE_SERVER_URL environment variable or start OpenCode locally).' -ForegroundColor Yellow
             }
         }
         'proxy' {
@@ -368,8 +368,8 @@ function Invoke-GemmaUsageCommand {
         'gemini' {
             $activeKeys = @(Get-GeminiApiKeys)
             $nextKeyIndex = 0
-            if ($null -ne $script:MiraGeminiApiKeyIndex -and $activeKeys.Count -gt 0) {
-                $nextKeyIndex = [int]$script:MiraGeminiApiKeyIndex % $activeKeys.Count
+            if ($null -ne $script:GemmaGeminiApiKeyIndex -and $activeKeys.Count -gt 0) {
+                $nextKeyIndex = [int]$script:GemmaGeminiApiKeyIndex % $activeKeys.Count
             }
             if ($activeKeys.Count -gt 0) {
                 Write-Host ("Google AI Studio API key candidates: {0} configured | next slot {1}/{2}" -f

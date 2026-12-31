@@ -25,14 +25,14 @@ function Get-GroqModels {
 
     $lastFailure = ''
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
-        $keyIndex = ($script:MiraGroqApiKeyIndex + $offset) % $keys.Count
+        $keyIndex = ($script:GemmaGroqApiKeyIndex + $offset) % $keys.Count
         try {
             $response = Invoke-RestMethod -Uri 'https://api.groq.com/openai/v1/models' -Method Get -Headers @{
                 Authorization = ('Bearer ' + [string]$keys[$keyIndex])
             } -TimeoutSec 20 -ErrorAction Stop
 
             $models = New-Object 'System.Collections.Generic.List[object]'
-            $script:MiraGroqApiKeyIndex = $keyIndex
+            $script:GemmaGroqApiKeyIndex = $keyIndex
             foreach ($item in @($response.data)) {
                 if ($null -eq $item) { continue }
                 $id = ([string]$item.id).Trim()
@@ -94,17 +94,17 @@ function Build-GemmaGroqChatPayload {
         }
     }
 
-    if ($null -ne $MIRA_GROQ_MAX_COMPLETION_TOKENS) {
-        $payload.max_completion_tokens = [int]$MIRA_GROQ_MAX_COMPLETION_TOKENS
+    if ($null -ne $GEMMA_GROQ_MAX_COMPLETION_TOKENS) {
+        $payload.max_completion_tokens = [int]$GEMMA_GROQ_MAX_COMPLETION_TOKENS
     }
-    if ($null -ne $MIRA_GROQ_TEMPERATURE) {
-        $payload.temperature = [double]$MIRA_GROQ_TEMPERATURE
+    if ($null -ne $GEMMA_GROQ_TEMPERATURE) {
+        $payload.temperature = [double]$GEMMA_GROQ_TEMPERATURE
     }
-    if ($null -ne $MIRA_GROQ_TOP_P) {
-        $payload.top_p = [double]$MIRA_GROQ_TOP_P
+    if ($null -ne $GEMMA_GROQ_TOP_P) {
+        $payload.top_p = [double]$GEMMA_GROQ_TOP_P
     }
-    if ($null -ne $MIRA_GROQ_RESPONSE_FORMAT) {
-        $payload.response_format = $MIRA_GROQ_RESPONSE_FORMAT
+    if ($null -ne $GEMMA_GROQ_RESPONSE_FORMAT) {
+        $payload.response_format = $GEMMA_GROQ_RESPONSE_FORMAT
     }
 
     if ($Streaming) {

@@ -1,11 +1,11 @@
 # WINDOWS POWERSHELL 5.1
 # On-demand Gemini 3.8 Flash TTS with a permanent, content-addressed WAV cache.
 
-$script:MiraTtsModel = $MIRA_TTS_MODEL
-$script:MiraTtsVoice = $MIRA_TTS_VOICE
-$script:MiraTtsPlayer = $null
-$script:MiraTtsModels = @('gemini-3.8-flash-tts','gemini-3.1-flash-tts-preview','gemini-2.5-flash-preview-tts','gemini-3.8-flash-lite-tts')
-$script:MiraTtsAudioDirectory = Join-Path $HOME '.gemma\audio'
+$script:GemmaTtsModel = $GEMMA_TTS_MODEL
+$script:GemmaTtsVoice = $GEMMA_TTS_VOICE
+$script:GemmaTtsPlayer = $null
+$script:GemmaTtsModels = @('gemini-3.8-flash-tts','gemini-3.1-flash-tts-preview','gemini-2.5-flash-preview-tts','gemini-3.8-flash-lite-tts')
+$script:GemmaTtsAudioDirectory = Join-Path $HOME '.gemma\audio'
 
 function script:Get-GemmaTtsDirectorStyle {
     param([System.Collections.IList]$Contents)
@@ -73,8 +73,8 @@ function script:Get-GemmaTtsCachePath {
     # voices or models cannot accidentally select another reply's audio.
     $cacheMaterial = [string]::Join([string][char]0,@(
         $Transcript,
-        [string]$script:MiraTtsModel,
-        [string]$script:MiraTtsVoice,
+        [string]$script:GemmaTtsModel,
+        [string]$script:GemmaTtsVoice,
         $Style
     ))
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -87,16 +87,16 @@ function script:Get-GemmaTtsCachePath {
     }
     # 80-bit filename keeps paths readable; the full SHA-256 still determines the cache identity.
     $fileKey = $key.Substring(0,20)
-    $shortPath = Join-Path $script:MiraTtsAudioDirectory ($fileKey + '.wav')
+    $shortPath = Join-Path $script:GemmaTtsAudioDirectory ($fileKey + '.wav')
 
-    if ((Get-Command Remove-GemmaStaleCacheFiles -ErrorAction SilentlyContinue) -and $script:MiraTtsAudioDirectory) {
+    if ((Get-Command Remove-GemmaStaleCacheFiles -ErrorAction SilentlyContinue) -and $script:GemmaTtsAudioDirectory) {
         $audioMaxMb = 250
-        if ($null -ne $MIRA_TTS_CACHE_MAX_MB) { $audioMaxMb = [int]$MIRA_TTS_CACHE_MAX_MB }
-        Remove-GemmaStaleCacheFiles -Directory ([string]$script:MiraTtsAudioDirectory) -MaxMB $audioMaxMb -TtlDays 30
+        if ($null -ne $GEMMA_TTS_CACHE_MAX_MB) { $audioMaxMb = [int]$GEMMA_TTS_CACHE_MAX_MB }
+        Remove-GemmaStaleCacheFiles -Directory ([string]$script:GemmaTtsAudioDirectory) -MaxMB $audioMaxMb -TtlDays 30
     }
 
     # Preserve existing caches: migrate the former full-length filename on first access.
-    $legacyPath = Join-Path $script:MiraTtsAudioDirectory ($key + '.wav')
+    $legacyPath = Join-Path $script:GemmaTtsAudioDirectory ($key + '.wav')
     if (-not (Test-Path -LiteralPath $shortPath -PathType Leaf) -and (Test-Path -LiteralPath $legacyPath -PathType Leaf)) {
         Move-Item -LiteralPath $legacyPath -Destination $shortPath -ErrorAction Stop
     }
@@ -104,10 +104,10 @@ function script:Get-GemmaTtsCachePath {
 }
 
 function script:Stop-GemmaTtsPlayback {
-    if ($null -ne $script:MiraTtsPlayer) {
-        try { $script:MiraTtsPlayer.Stop() } catch {}
-        try { $script:MiraTtsPlayer.Dispose() } catch {}
-        $script:MiraTtsPlayer = $null
+    if ($null -ne $script:GemmaTtsPlayer) {
+        try { $script:GemmaTtsPlayer.Stop() } catch {}
+        try { $script:GemmaTtsPlayer.Dispose() } catch {}
+        $script:GemmaTtsPlayer = $null
     }
 }
 
@@ -124,7 +124,7 @@ function script:Invoke-GemmaPlayTtsWave {
         $player = [System.Media.SoundPlayer]::new($Path)
         $player.Load()
         $player.Play()
-        $script:MiraTtsPlayer = $player
+        $script:GemmaTtsPlayer = $player
     }
     catch {
         if ($null -ne $player) { try { $player.Dispose() } catch {} }
@@ -133,9 +133,9 @@ function script:Invoke-GemmaPlayTtsWave {
 }
 
 function script:Invoke-GemmaTtsModelPicker {
-    $models = @($script:MiraTtsModels)
+    $models = @($script:GemmaTtsModels)
     if ($models.Count -eq 0) { return }
-    $selected = [Array]::IndexOf($models,[string]$script:MiraTtsModel)
+    $selected = [Array]::IndexOf($models,[string]$script:GemmaTtsModel)
     if ($selected -lt 0) { $selected = 0 }
     $interactive = $false
     try { $interactive = -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected } catch {}
@@ -152,8 +152,8 @@ function script:Invoke-GemmaTtsModelPicker {
             Write-Host '[Invalid TTS model selection; unchanged.]' -ForegroundColor Yellow
             return
         }
-        $script:MiraTtsModel = $models[$selectionNumber - 1]
-        Write-Host (('[TTS model: {0}]' -f $script:MiraTtsModel)) -ForegroundColor Green
+        $script:GemmaTtsModel = $models[$selectionNumber - 1]
+        Write-Host (('[TTS model: {0}]' -f $script:GemmaTtsModel)) -ForegroundColor Green
         return
     }
 
@@ -173,7 +173,7 @@ function script:Invoke-GemmaTtsModelPicker {
         [Console]::Write(('Tab next; Ctrl+Tab previous; Up/Down or j/k move; Enter select; Esc cancel'.PadRight($width)).Substring(0,$width))
         [Console]::WriteLine()
         for ($i = 0; $i -lt $models.Count; $i++) {
-            $marker = if ($models[$i] -ieq $script:MiraTtsModel) { '  [current]' } else { '' }
+            $marker = if ($models[$i] -ieq $script:GemmaTtsModel) { '  [current]' } else { '' }
             $label = ('  {0} {1}{2}' -f $(if ($i -eq $selected) { '>' } else { ' ' }),$models[$i],$marker)
             if ($i -eq $selected) {
                 [Console]::ForegroundColor = [ConsoleColor]::White
@@ -233,8 +233,8 @@ function script:Invoke-GemmaTtsModelPicker {
         [Console]::WriteLine()
     }
     if ($confirmed) {
-        $script:MiraTtsModel = $models[$selected]
-        Write-Host (('[TTS model: {0}]' -f $script:MiraTtsModel)) -ForegroundColor Green
+        $script:GemmaTtsModel = $models[$selected]
+        Write-Host (('[TTS model: {0}]' -f $script:GemmaTtsModel)) -ForegroundColor Green
     }
 }
 function script:Invoke-GemmaReplayLatest {
@@ -301,15 +301,15 @@ function script:Invoke-GemmaTtsWithKeyRotation {
     $keys = @(Get-GemmaTtsApiKeys)
     if ($keys.Count -eq 0) { throw 'No Gemini API key candidate configured. Set GEMINI_API_KEY or GEMINI_APIJ.' }
 
-    if ($null -eq $script:MiraTtsApiKeyIndex) { $script:MiraTtsApiKeyIndex = 0 }
-    $start = [int]($script:MiraTtsApiKeyIndex % $keys.Count)
+    if ($null -eq $script:GemmaTtsApiKeyIndex) { $script:GemmaTtsApiKeyIndex = 0 }
+    $start = [int]($script:GemmaTtsApiKeyIndex % $keys.Count)
     $failures = New-Object 'System.Collections.Generic.List[string]'
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
         $index = ($start + $offset) % $keys.Count
         $key = $keys[$index]
         try {
             $result = Invoke-RestMethod -Uri $Uri -Method Post -Headers @{ 'x-goog-api-key' = $key } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($Json)) -TimeoutSec 120 -ErrorAction Stop
-            $script:MiraTtsApiKeyIndex = $index
+            $script:GemmaTtsApiKeyIndex = $index
             return $result
         }
         catch {
@@ -335,7 +335,7 @@ function script:Invoke-GemmaTtsWithKeyRotation {
             }
         }
     }
-    $script:MiraTtsApiKeyIndex = ($start + 1) % $keys.Count
+    $script:GemmaTtsApiKeyIndex = ($start + 1) % $keys.Count
     throw ("Gemini TTS failed with every configured API key: " + ($failures -join ' | '))
 }
 
@@ -373,7 +373,7 @@ function script:New-GemmaTtsSpeechPart {
         $legacyTranscript = ConvertTo-GemmaTtsLegacyTranscript -Transcript $Transcript
         $sections = New-Object 'System.Collections.Generic.List[string]'
         [void]$sections.Add('[Audio Profile]')
-        [void]$sections.Add(('Voice: ' + [string]$script:MiraTtsVoice))
+        [void]$sections.Add(('Voice: ' + [string]$script:GemmaTtsVoice))
         if (-not [string]::IsNullOrWhiteSpace($Scene)) { [void]$sections.Add('[Scene]'); [void]$sections.Add($Scene) }
         if (-not [string]::IsNullOrWhiteSpace($Style)) { [void]$sections.Add("[Director's Notes]"); [void]$sections.Add($Style) }
         [void]$sections.Add('[Transcript]')
@@ -384,7 +384,7 @@ function script:New-GemmaTtsSpeechPart {
     if ($Model -match '^gemini-2\.5-') {
         $plainTranscript = ConvertTo-GemmaTtsLegacyTranscript -Transcript $Transcript -RemoveTags
         $sections = New-Object 'System.Collections.Generic.List[string]'
-        [void]$sections.Add(('Speak using the voice ' + [string]$script:MiraTtsVoice + '.'))
+        [void]$sections.Add(('Speak using the voice ' + [string]$script:GemmaTtsVoice + '.'))
         if (-not [string]::IsNullOrWhiteSpace($Scene)) { [void]$sections.Add(('Scene: ' + $Scene)) }
         if (-not [string]::IsNullOrWhiteSpace($Style)) { [void]$sections.Add(("Director's notes: " + $Style)) }
         [void]$sections.Add('Read this transcript verbatim:')
@@ -411,9 +411,9 @@ function script:Invoke-GemmaSpeakLatest {
 
     $style = Get-GemmaTtsDirectorStyle -Contents $Contents
     $scene = Get-GemmaTtsScene
-    $models = @($script:MiraTtsModels)
+    $models = @($script:GemmaTtsModels)
     if ($models.Count -eq 0) { throw 'No Gemini TTS models are configured.' }
-    $preferredModel = [string]$script:MiraTtsModel
+    $preferredModel = [string]$script:GemmaTtsModel
     $preferredIndex = [Array]::IndexOf($models,$preferredModel)
     if ($preferredIndex -lt 0) { $preferredIndex = 0 }
     $modelOrder = @()
@@ -421,7 +421,7 @@ function script:Invoke-GemmaSpeakLatest {
 
     # Reuse only the explicitly selected model's cache. A cached WAV from
     # another model must never override the user's TTS model selection.
-    $script:MiraTtsModel = $preferredModel
+    $script:GemmaTtsModel = $preferredModel
     $preferredCache = Get-GemmaTtsCachePath -Transcript $transcript -Style $style
     if (Test-Path -LiteralPath $preferredCache -PathType Leaf) {
         Write-Host (('[TTS] Playing cached WAV ({0}; no API request)...' -f $preferredModel)) -ForegroundColor DarkGray
@@ -433,8 +433,8 @@ function script:Invoke-GemmaSpeakLatest {
         Write-Host '[TTS] Set GEMINI_API_KEY or GEMINI_APIJ. Antigravity OAuth alone cannot authenticate Gemini API TTS.' -ForegroundColor Yellow
         return
     }
-    if (-not (Test-Path -LiteralPath $script:MiraTtsAudioDirectory -PathType Container)) {
-        New-Item -ItemType Directory -Path $script:MiraTtsAudioDirectory -Force -ErrorAction Stop | Out-Null
+    if (-not (Test-Path -LiteralPath $script:GemmaTtsAudioDirectory -PathType Container)) {
+        New-Item -ItemType Directory -Path $script:GemmaTtsAudioDirectory -Force -ErrorAction Stop | Out-Null
     }
 
     $response = $null
@@ -447,12 +447,12 @@ function script:Invoke-GemmaSpeakLatest {
                 contents = @(@{ role = 'user'; parts = @($speechPart) })
                 generationConfig = @{
                     responseModalities = @('AUDIO')
-                    speechConfig = @{ voiceConfig = @{ prebuiltVoiceConfig = @{ voiceName = $script:MiraTtsVoice } } }
+                    speechConfig = @{ voiceConfig = @{ prebuiltVoiceConfig = @{ voiceName = $script:GemmaTtsVoice } } }
                 }
             }
             $json = $payload | ConvertTo-Json -Depth 12
             $uri = "https://generativelanguage.googleapis.com/v1beta/models/$candidateModel`:generateContent"
-            Write-Host (('[TTS] Generating speech ({0}, {1})...' -f $candidateModel,$script:MiraTtsVoice)) -ForegroundColor DarkGray
+            Write-Host (('[TTS] Generating speech ({0}, {1})...' -f $candidateModel,$script:GemmaTtsVoice)) -ForegroundColor DarkGray
             try {
                 $response = Invoke-GemmaTtsWithKeyRotation -Uri $uri -Json $json
                 $successfulModel = $candidateModel
@@ -466,7 +466,7 @@ function script:Invoke-GemmaSpeakLatest {
             }
         }
         if ($null -eq $response -or [string]::IsNullOrWhiteSpace($successfulModel)) { throw $lastFailure }
-        $script:MiraTtsModel = $successfulModel
+        $script:GemmaTtsModel = $successfulModel
         $audioPath = Get-GemmaTtsCachePath -Transcript $transcript -Style $style
         $audioPart = @($response.candidates[0].content.parts | Where-Object { $null -ne $_.inlineData -and -not [string]::IsNullOrWhiteSpace([string]$_.inlineData.data) }) | Select-Object -First 1
         if ($null -eq $audioPart -or [string]::IsNullOrWhiteSpace([string]$audioPart.inlineData.data)) {
@@ -479,7 +479,7 @@ function script:Invoke-GemmaSpeakLatest {
         Write-Host (('[TTS] Saved WAV ({0}): {1}' -f $successfulModel,$audioPath)) -ForegroundColor DarkGray
         Invoke-GemmaPlayTtsWave -Path $audioPath
     } catch {
-        $script:MiraTtsModel = $preferredModel
+        $script:GemmaTtsModel = $preferredModel
         Write-Host (('[TTS error] {0}' -f $_.Exception.Message)) -ForegroundColor Red
     }
 }

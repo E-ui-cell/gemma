@@ -21,7 +21,7 @@ function Get-GeminiModels {
             try {
                 $page = Invoke-RestMethod -Uri $uri -Method Get -Headers @{ 'x-goog-api-key' = $keys[$candidateIndex] } -TimeoutSec 30 -ErrorAction Stop
                 $keyIndex = $candidateIndex
-                $script:MiraGeminiApiKeyIndex = ($keyIndex + 1) % $keys.Count
+                $script:GemmaGeminiApiKeyIndex = ($keyIndex + 1) % $keys.Count
                 break
             } catch {
                 $lastError = $_

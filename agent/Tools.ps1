@@ -80,7 +80,7 @@
     $needsSkill = (($needsPowerShell -and $text -match '(?i)\b(organize|clean up|cleanup|bulk|multiple|many|automate|automation|gui|desktop|clipboard|settings|system|troubleshoot|diagnose|permissions|startup|registry|service|організуй|організувати|прибери|очисти|масово|автоматизуй|автоматизація|робочий\s+стіл|буфер\s+обміну|параметри|система|усунь\s+неполадки|діагностуй|дозволи|автозапуск|реєстр|служба)\b') -or
         ($followUp -and $recentToolNames.ContainsKey('get_skill')))
     # Source semantics: web_search is declared for every provider whenever
-    # agentic web search is enabled (MIRA_ENABLE_AGENTIC_WEB_SEARCH). The
+    # agentic web search is enabled (GEMMA_ENABLE_AGENTIC_WEB_SEARCH). The
     # keyless Tavily fallback in Invoke-GemmaWebSearchWithProvider keeps it
     # working even with .grounding off; the handler enforces the flag.
     $needsWebSearch = [bool]$script:AgenticWebSearchEnabled
@@ -98,10 +98,10 @@
     # call as text whenever the keyword heuristics miss (a bare "ls" matched
     # no intent, run_powershell was withheld, and the model emitted the tool
     # call as plain text - the "glitching" symptom). Set
-    # $MIRA_INTENT_GATED_TOOLS = $true in Defaults.ps1 to restore the hydro
+    # $GEMMA_INTENT_GATED_TOOLS = $true in Defaults.ps1 to restore the hydro
     # keyword gating; Antigravity is never intent-gated.
     $intentGatedTools = $false
-    if ($null -ne $MIRA_INTENT_GATED_TOOLS) { $intentGatedTools = [bool]$MIRA_INTENT_GATED_TOOLS }
+    if ($null -ne $GEMMA_INTENT_GATED_TOOLS) { $intentGatedTools = [bool]$GEMMA_INTENT_GATED_TOOLS }
     if ($script:Provider -eq 'antigravity') { $intentGatedTools = $false }
     if (-not $intentGatedTools) {
         $needsDateTime = $true; $needsPowerShell = $true; $needsCmd = $true
@@ -606,7 +606,7 @@ function Invoke-GemmaToolCall {
             }
             'web_search' {
                 if (-not $script:AgenticWebSearchEnabled) {
-                    return @{ error = 'web_search is disabled by MIRA_ENABLE_AGENTIC_WEB_SEARCH. Do not claim current information was verified.' }
+                    return @{ error = 'web_search is disabled by GEMMA_ENABLE_AGENTIC_WEB_SEARCH. Do not claim current information was verified.' }
                 }
                 try {
                     $searchText = Invoke-GemmaWebSearchWithProvider -Query ([string]$Call.args.query)

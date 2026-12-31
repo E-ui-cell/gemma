@@ -499,8 +499,8 @@ function Get-GemmaBackgroundPowerShellOutput {
     }
     $job.ReportedErrors = $allErrors.Count
 
-    $text = Convert-GemmaOutputObjectsToString -Objects $newObjects.ToArray() -Width $MIRA_POWERSHELL_OUTPUT_WIDTH
-    $errorText = Convert-GemmaOutputObjectsToString -Objects $newErrors.ToArray() -Width $MIRA_POWERSHELL_OUTPUT_WIDTH
+    $text = Convert-GemmaOutputObjectsToString -Objects $newObjects.ToArray() -Width $GEMMA_POWERSHELL_OUTPUT_WIDTH
+    $errorText = Convert-GemmaOutputObjectsToString -Objects $newErrors.ToArray() -Width $GEMMA_POWERSHELL_OUTPUT_WIDTH
 
     if ($job.Async.IsCompleted -and -not $job.Finished) {
         try { $null = $job.PowerShell.EndInvoke($job.Async) } catch {}
@@ -525,8 +525,8 @@ function Get-GemmaBackgroundPowerShellOutput {
         $result.error = $errorText
     }
     if ($status -ne 'running') { $result.current_location = [string]$job.State.CurrentLocation }
-    if ($text.Length -gt $MIRA_MAX_POWERSHELL_OUTPUT_CHARS) {
-        $result.output = $text.Substring(0, $MIRA_MAX_POWERSHELL_OUTPUT_CHARS) + "`n[PowerShell output truncated]"
+    if ($text.Length -gt $GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) {
+        $result.output = $text.Substring(0, $GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) + "`n[PowerShell output truncated]"
     }
     return $result
 }
@@ -580,7 +580,7 @@ function Invoke-GemmaForegroundPowerShell {
     $ps = [Management.Automation.PowerShell]::Create()
     $ps.Runspace = $runspace
     $width = 240
-    try { $width = [int]$MIRA_POWERSHELL_OUTPUT_WIDTH } catch {}
+    try { $width = [int]$GEMMA_POWERSHELL_OUTPUT_WIDTH } catch {}
     $childScript = {
         param($CommandText, $WorkDir, $OutWidth)
         $ErrorActionPreference = 'Continue'
@@ -983,7 +983,7 @@ function Invoke-GemmaCmdTool {
         if (-not [string]::IsNullOrWhiteSpace($stderr)) { if ($output) { $output += [Environment]::NewLine }; $output += $stderr }
         $exitCode = [int]$process.ExitCode
         if ([string]::IsNullOrWhiteSpace($output)) { $output = if ($exitCode -eq 0) { '[CMD command completed successfully with no output.]' } else { '[CMD command produced no output.]' } }
-        if (-not $MIRA_TOOL_LIMITS_UNLIMITED -and $output.Length -gt $MIRA_MAX_POWERSHELL_OUTPUT_CHARS) { $output = $output.Substring(0,$MIRA_MAX_POWERSHELL_OUTPUT_CHARS) + [Environment]::NewLine + '[CMD output truncated]' }
+        if (-not $GEMMA_TOOL_LIMITS_UNLIMITED -and $output.Length -gt $GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) { $output = $output.Substring(0,$GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) + [Environment]::NewLine + '[CMD output truncated]' }
         return @{ approved=$true; success=($exitCode -eq 0); exit_code=$exitCode; output=$output; current_location=$workingDirectory }
     } finally {
         $process.Dispose()
@@ -1024,7 +1024,7 @@ function Invoke-GemmaElevatedPowerShellTool {
         $outputPathBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($outputPath))
         $statusPathBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($statusPath))
         $locationPathBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$location.Path))
-        $width = [int]$MIRA_POWERSHELL_OUTPUT_WIDTH
+        $width = [int]$GEMMA_POWERSHELL_OUTPUT_WIDTH
 
         # ShellExecute/UAC does not support reliable stdout redirection.
         # The elevated child therefore writes output and exit status to this
@@ -1117,8 +1117,8 @@ exit $exitCode
         if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
             $output = [IO.File]::ReadAllText($outputPath, [Text.Encoding]::UTF8)
         }
-        if (-not $MIRA_TOOL_LIMITS_UNLIMITED -and $output.Length -gt $MIRA_MAX_POWERSHELL_OUTPUT_CHARS) {
-            $output = $output.Substring(0,$MIRA_MAX_POWERSHELL_OUTPUT_CHARS) + [Environment]::NewLine + '[Elevated PowerShell output truncated]'
+        if (-not $GEMMA_TOOL_LIMITS_UNLIMITED -and $output.Length -gt $GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) {
+            $output = $output.Substring(0,$GEMMA_MAX_POWERSHELL_OUTPUT_CHARS) + [Environment]::NewLine + '[Elevated PowerShell output truncated]'
         }
 
         if (-not (Test-Path -LiteralPath $statusPath -PathType Leaf)) {
@@ -1284,7 +1284,7 @@ function Start-GemmaBackgroundCommand {
         $ps.Runspace = $runspace
         $workDir = ''
         try { $workDir = [string](Get-Location).ProviderPath } catch {}
-        $width = 240; try { $width = [int]$MIRA_POWERSHELL_OUTPUT_WIDTH } catch {}
+        $width = 240; try { $width = [int]$GEMMA_POWERSHELL_OUTPUT_WIDTH } catch {}
         $childScript = {
             param($CommandText, $WorkDir, $OutWidth)
             $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'; $InformationPreference = 'SilentlyContinue'
@@ -1318,8 +1318,8 @@ function Start-GemmaTrackedProcess {
     if ($NoNewWindow) { $startParameters.NoNewWindow = $true } else { $startParameters.WindowStyle = $WindowStyle }
     $process = Start-Process @startParameters
     $processId = [int]$process.Id
-    $script:MiraTrackedProcesses[$processId] = $process
-    if (-not $script:MiraTrackedProcessOrder.Contains($processId)) { $script:MiraTrackedProcessOrder.Add($processId) }
+    $script:GemmaTrackedProcesses[$processId] = $process
+    if (-not $script:GemmaTrackedProcessOrder.Contains($processId)) { $script:GemmaTrackedProcessOrder.Add($processId) }
     return @{ started = $true; process_id = $processId; process_name = $process.ProcessName; kill_command = ('.kill ' + $processId) }
 }
 
@@ -1351,9 +1351,9 @@ function Stop-GemmaTrackedProcess {
     $ids = @()
     $value = if ([string]::IsNullOrWhiteSpace($Target)) { 'last' } else { $Target.Trim() }
     if ($value -ieq 'all') {
-        $ids = @($script:MiraTrackedProcessOrder.ToArray())
+        $ids = @($script:GemmaTrackedProcessOrder.ToArray())
     } elseif ($value -ieq 'last') {
-        if ($script:MiraTrackedProcessOrder.Count -gt 0) { $ids = @([int]$script:MiraTrackedProcessOrder[$script:MiraTrackedProcessOrder.Count - 1]) }
+        if ($script:GemmaTrackedProcessOrder.Count -gt 0) { $ids = @([int]$script:GemmaTrackedProcessOrder[$script:GemmaTrackedProcessOrder.Count - 1]) }
     } else {
         $processId = 0
         if (-not [int]::TryParse($value,[ref]$processId)) { return @{ stopped = $false; error = 'Use .kill, .kill last, .kill all, or .kill <process-id>.' } }
@@ -1362,11 +1362,11 @@ function Stop-GemmaTrackedProcess {
     if ($ids.Count -eq 0) { return @{ stopped = $false; error = 'No tracked GEMMA-launched process was found.' } }
     $results = @()
     foreach ($processId in $ids) {
-        if (-not $script:MiraTrackedProcesses.ContainsKey([int]$processId)) {
+        if (-not $script:GemmaTrackedProcesses.ContainsKey([int]$processId)) {
             $results += @{ process_id = [int]$processId; stopped = $false; error = 'Process is not tracked by GEMMA.' }
             continue
         }
-        $process = $script:MiraTrackedProcesses[[int]$processId]
+        $process = $script:GemmaTrackedProcesses[[int]$processId]
         $processName = [string]$process.ProcessName
         $wasAlreadyExited = $false
         try {
@@ -1387,8 +1387,8 @@ function Stop-GemmaTrackedProcess {
             try {
                 $process.Refresh()
                 if ($process.HasExited) {
-                    [void]$script:MiraTrackedProcesses.Remove([int]$processId)
-                    [void]$script:MiraTrackedProcessOrder.Remove([int]$processId)
+                    [void]$script:GemmaTrackedProcesses.Remove([int]$processId)
+                    [void]$script:GemmaTrackedProcessOrder.Remove([int]$processId)
                     $process.Dispose()
                 }
             } catch {}
@@ -1414,5 +1414,5 @@ function Test-GemmaCmdReadOnly {
 }
 
 # ===== hydro state initialization (restored from hydro file header) =====
-if ($null -eq $script:MiraTrackedProcesses) { $script:MiraTrackedProcesses = @{} }
-if ($null -eq $script:MiraTrackedProcessOrder) { $script:MiraTrackedProcessOrder = New-Object 'System.Collections.Generic.List[int]' }
+if ($null -eq $script:GemmaTrackedProcesses) { $script:GemmaTrackedProcesses = @{} }
+if ($null -eq $script:GemmaTrackedProcessOrder) { $script:GemmaTrackedProcessOrder = New-Object 'System.Collections.Generic.List[int]' }

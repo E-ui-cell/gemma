@@ -41,7 +41,7 @@ function Save-GemmaSessionState {
     $record.Agent = [string]$script:ActiveAgentName
     $record.ChatMode = [string]$script:ChatMode
     if ($null -ne $script:GemmaFoldBlocks) { $record.FoldBlocks = $script:GemmaFoldBlocks }
-    if ($null -ne $script:MiraUsageStats) { $record.UsageStats = $script:MiraUsageStats }
+    if ($null -ne $script:GemmaUsageStats) { $record.UsageStats = $script:GemmaUsageStats }
     return $record
 }
 
@@ -282,7 +282,7 @@ function Restore-GemmaSessionState {
         [void](Set-GemmaActiveAgent -Name $record.Agent -Quiet)
     }
     if ($null -ne $record.FoldBlocks) { $script:GemmaFoldBlocks = $record.FoldBlocks }
-    if ($null -ne $record.UsageStats) { $script:MiraUsageStats = $record.UsageStats }
+    if ($null -ne $record.UsageStats) { $script:GemmaUsageStats = $record.UsageStats }
     return $true
 }
 

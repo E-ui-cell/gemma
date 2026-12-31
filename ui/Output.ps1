@@ -113,7 +113,7 @@ function Show-GemmaSessionTranscript {
     Write-Host ''
 }
 
-# Short interactive entry points: -p asks Mira; -e generates a command without running it.
+# Short interactive entry points: -p asks GEMMA; -e generates a command without running it.
 if (-not $script:OneShot) {
     Show-GemmaHome
 }
@@ -125,7 +125,7 @@ if (-not $script:OneShot) {
 # This only changes presentation; it does not bypass API safety controls.
 # ==============================================================================
 
-function Normalize-MiraReply {
+function Normalize-GemmaReply {
     param([string]$Text)
 
     if ([string]::IsNullOrWhiteSpace($Text)) {

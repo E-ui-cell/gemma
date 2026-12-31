@@ -65,7 +65,7 @@ try {
 function Test-GemBracketedPasteSupported {
     # Only terminals that actually understand VT input sequences get the mode;
     # on a legacy conhost the enable sequence would be echoed as text.
-    if ([string]$MIRA_BRACKETED_PASTE -eq 'off') { return $false }
+    if ([string]$GEMMA_BRACKETED_PASTE -eq 'off') { return $false }
     try {
         if ($env:WT_SESSION) { return $true }
         if ($env:ConEmuANSI -eq 'ON') { return $true }
@@ -156,12 +156,12 @@ function Get-GemWordEnd {
 function Find-GemHistoryMatch {
     param([string]$Term,[int]$Start,[int]$Direction)
     if ($Direction -lt 0) {
-        for ($i = [Math]::Min($Start - 1,$script:MiraInputHistory.Count - 1); $i -ge 0; $i--) {
-            if ($script:MiraInputHistory[$i].IndexOf($Term,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $i }
+        for ($i = [Math]::Min($Start - 1,$script:GemmaInputHistory.Count - 1); $i -ge 0; $i--) {
+            if ($script:GemmaInputHistory[$i].IndexOf($Term,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $i }
         }
     } else {
-        for ($i = [Math]::Max(0,$Start + 1); $i -lt $script:MiraInputHistory.Count; $i++) {
-            if ($script:MiraInputHistory[$i].IndexOf($Term,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $i }
+        for ($i = [Math]::Max(0,$Start + 1); $i -lt $script:GemmaInputHistory.Count; $i++) {
+            if ($script:GemmaInputHistory[$i].IndexOf($Term,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $i }
         }
     }
     return -1
@@ -552,7 +552,7 @@ function Read-GemLineConsole {
         }
         $text = $sb.ToString()
         $tabWidth = 4
-        try { $tabWidth = [Math]::Max(1,[int]$MIRA_PASTE_TAB_WIDTH) } catch {}
+        try { $tabWidth = [Math]::Max(1,[int]$GEMMA_PASTE_TAB_WIDTH) } catch {}
         $text = Normalize-GemPasteText -Text $text -TabWidth $tabWidth
         if ($truncated) { $text = $text + "`n[paste truncated at 2 MB]" }
         return $text
@@ -595,7 +595,7 @@ function Read-GemLineConsole {
                     $historySearchDraft = $null
                     $promptText = '> '
                     $prompt = $promptText.Length
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                 }
                 if ($completionCandidates.Count -gt 1) {
                     Clear-GemCompletionMenu
@@ -613,7 +613,7 @@ function Read-GemLineConsole {
                     $old = $b
                     $b = $b.Insert($c,$pasteText)
                     $c += $pasteText.Length
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                     $pasteLines = @($pasteText -split "`n").Count
                     if ($pasteLines -gt 1 -or $pasteText.Length -gt 120) {
                         # Clear the old prompt rows and print a one-line paste
@@ -714,7 +714,7 @@ function Read-GemLineConsole {
             $ctrlCOldBuffer = $b
             $b = ''
             $c = 0
-            $script:MiraHistoryIndex = -1
+            $script:GemmaHistoryIndex = -1
             $historySearchTerm = $null
             $historySearchDraft = $null
             $promptText = '> '
@@ -730,7 +730,7 @@ function Read-GemLineConsole {
             $old = $b
             $b = $b.Insert($c,[string][char]10)
             ++$c
-            $script:MiraHistoryIndex = -1
+            $script:GemmaHistoryIndex = -1
             $historySearchTerm = $null
             Redraw $old $b $c
             continue
@@ -743,7 +743,7 @@ function Read-GemLineConsole {
             if (($ctrl -and $k.Key -eq [ConsoleKey]::G) -or $k.Key -eq [ConsoleKey]::Escape) {
                 $b = [string]$historySearchDraft
                 $c = $b.Length
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 $promptText = '> '
                 $prompt = $promptText.Length
@@ -752,7 +752,7 @@ function Read-GemLineConsole {
             }
             if ($k.Key -eq [ConsoleKey]::Enter) {
                 $historySearchTerm = $null
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $promptText = '> '
                 $prompt = $promptText.Length
                 [Console]::Write([Environment]::NewLine)
@@ -761,17 +761,17 @@ function Read-GemLineConsole {
             }
             if ($ctrl -and ($k.Key -eq [ConsoleKey]::R -or $k.Key -eq [ConsoleKey]::S)) {
                 $historySearchDirection = if ($k.Key -eq [ConsoleKey]::R) { -1 } else { 1 }
-                $startIndex = if ($script:MiraHistoryIndex -ge 0) {
-                    $script:MiraHistoryIndex
+                $startIndex = if ($script:GemmaHistoryIndex -ge 0) {
+                    $script:GemmaHistoryIndex
                 } elseif ($historySearchDirection -lt 0) {
-                    $script:MiraInputHistory.Count
+                    $script:GemmaInputHistory.Count
                 } else {
                     -1
                 }
                 $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $startIndex -Direction $historySearchDirection
                 if ($matchIndex -ge 0) {
-                    $script:MiraHistoryIndex = $matchIndex
-                    $b = $script:MiraInputHistory[$matchIndex]
+                    $script:GemmaHistoryIndex = $matchIndex
+                    $b = $script:GemmaInputHistory[$matchIndex]
                     $c = $b.Length
                 } else {
                     [Console]::Beep(700,60)
@@ -784,13 +784,13 @@ function Read-GemLineConsole {
                 if ($historySearchTerm.Length -eq 0) {
                     $b = [string]$historySearchDraft
                     $c = $b.Length
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                 } else {
-                    $script:MiraHistoryIndex = -1
-                    $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $script:MiraInputHistory.Count -Direction -1
+                    $script:GemmaHistoryIndex = -1
+                    $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $script:GemmaInputHistory.Count -Direction -1
                     if ($matchIndex -ge 0) {
-                        $script:MiraHistoryIndex = $matchIndex
-                        $b = $script:MiraInputHistory[$matchIndex]
+                        $script:GemmaHistoryIndex = $matchIndex
+                        $b = $script:GemmaInputHistory[$matchIndex]
                         $c = $b.Length
                     } else {
                         [Console]::Beep(700,60)
@@ -799,11 +799,11 @@ function Read-GemLineConsole {
                 $searchChanged = $true
             } elseif (-not [Char]::IsControl($k.KeyChar) -and -not $ctrl -and -not $alt) {
                 $historySearchTerm += [string]$k.KeyChar
-                $script:MiraHistoryIndex = -1
-                $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $script:MiraInputHistory.Count -Direction -1
+                $script:GemmaHistoryIndex = -1
+                $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $script:GemmaInputHistory.Count -Direction -1
                 if ($matchIndex -ge 0) {
-                    $script:MiraHistoryIndex = $matchIndex
-                    $b = $script:MiraInputHistory[$matchIndex]
+                    $script:GemmaHistoryIndex = $matchIndex
+                    $b = $script:GemmaInputHistory[$matchIndex]
                     $c = $b.Length
                 } else {
                     [Console]::Beep(700,60)
@@ -831,16 +831,16 @@ function Read-GemLineConsole {
             $historySearchDraft = $b
             $historySearchTerm = $b
             $historySearchDirection = if ($k.Key -eq [ConsoleKey]::R) { -1 } else { 1 }
-            $script:MiraHistoryIndex = -1
+            $script:GemmaHistoryIndex = -1
             $directionLabel = if ($historySearchDirection -gt 0) { 'forward' } else { 'reverse' }
             $promptText = Get-GemHistorySearchPrompt -Direction $historySearchDirection -Term $historySearchTerm -Width ([Console]::WindowWidth)
             $prompt = $promptText.Length
             if ($historySearchTerm.Length -gt 0) {
-                $startIndex = if ($historySearchDirection -lt 0) { $script:MiraInputHistory.Count } else { -1 }
+                $startIndex = if ($historySearchDirection -lt 0) { $script:GemmaInputHistory.Count } else { -1 }
                 $matchIndex = Find-GemHistoryMatch -Term $historySearchTerm -Start $startIndex -Direction $historySearchDirection
                 if ($matchIndex -ge 0) {
-                    $script:MiraHistoryIndex = $matchIndex
-                    $b = $script:MiraInputHistory[$matchIndex]
+                    $script:GemmaHistoryIndex = $matchIndex
+                    $b = $script:GemmaInputHistory[$matchIndex]
                     $c = $b.Length
                 } else {
                     [Console]::Beep(700,60)
@@ -853,32 +853,32 @@ function Read-GemLineConsole {
         # Ctrl+P/N are explicit previous/next history shortcuts.
         if ($ctrl -and ($k.Key -eq [ConsoleKey]::P -or $k.Key -eq [ConsoleKey]::N)) {
             if ($k.Key -eq [ConsoleKey]::P) {
-                if ($script:MiraInputHistory.Count -gt 0) {
-                    if ($script:MiraHistoryIndex -eq -1) {
-                        $script:MiraHistoryDraft = $b
-                        $script:MiraHistoryIndex = $script:MiraInputHistory.Count - 1
-                    } elseif ($script:MiraHistoryIndex -gt 0) {
-                        --$script:MiraHistoryIndex
+                if ($script:GemmaInputHistory.Count -gt 0) {
+                    if ($script:GemmaHistoryIndex -eq -1) {
+                        $script:GemmaHistoryDraft = $b
+                        $script:GemmaHistoryIndex = $script:GemmaInputHistory.Count - 1
+                    } elseif ($script:GemmaHistoryIndex -gt 0) {
+                        --$script:GemmaHistoryIndex
                     } else { [Console]::Beep(700,60); continue }
                     $old = $b
-                    $b = $script:MiraInputHistory[$script:MiraHistoryIndex]
+                    $b = $script:GemmaInputHistory[$script:GemmaHistoryIndex]
                     $c = $b.Length
                     Redraw $old $b $c
                 } else { [Console]::Beep(700,60) }
             } else {
-                if ($script:MiraHistoryIndex -eq -1) {
+                if ($script:GemmaHistoryIndex -eq -1) {
                     [Console]::Beep(700,60)
-                } elseif ($script:MiraHistoryIndex -lt ($script:MiraInputHistory.Count - 1)) {
-                    ++$script:MiraHistoryIndex
+                } elseif ($script:GemmaHistoryIndex -lt ($script:GemmaInputHistory.Count - 1)) {
+                    ++$script:GemmaHistoryIndex
                     $old = $b
-                    $b = $script:MiraInputHistory[$script:MiraHistoryIndex]
+                    $b = $script:GemmaInputHistory[$script:GemmaHistoryIndex]
                     $c = $b.Length
                     Redraw $old $b $c
                 } else {
                     $old = $b
-                    $b = $script:MiraHistoryDraft
+                    $b = $script:GemmaHistoryDraft
                     $c = $b.Length
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                     Redraw $old $b $c
                 }
             }
@@ -896,7 +896,7 @@ function Read-GemLineConsole {
                 Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
                 $old = $b
                 $b = $b.Remove($c,1)
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 Redraw $old $b $c
             } else { [Console]::Beep(700,60) }
@@ -956,7 +956,7 @@ function Read-GemLineConsole {
                 $lastYankLength = 0
                 $b = $b.Remove($start,$finish - $start)
                 $c = $start
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 Redraw $old $b $c
             }
@@ -970,7 +970,7 @@ function Read-GemLineConsole {
                 $old = $b
                 $text = $script:GemKillRing[0]
                 $b = $b.Insert($c,$text)
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 $lastYankStart = $c
                 $lastYankLength = $text.Length
@@ -992,7 +992,7 @@ function Read-GemLineConsole {
                 $chars[$left] = $chars[$left + 1]
                 $chars[$left + 1] = $temp
                 $b = -join $chars
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 $c = [Math]::Min($b.Length,$c + 1)
                 Redraw $old $b $c
@@ -1012,7 +1012,7 @@ function Read-GemLineConsole {
                     $separator = $b.Substring($firstEnd,$secondStart - $firstEnd)
                     $secondWord = $b.Substring($secondStart,$secondEnd - $secondStart)
                     $b = $b.Substring(0,$firstStart) + $secondWord + $separator + $firstWord + $b.Substring($secondEnd)
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                     $historySearchTerm = $null
                     $c = $firstStart + $secondWord.Length + $separator.Length + $firstWord.Length
                     Redraw $old $b $c
@@ -1041,13 +1041,13 @@ function Read-GemLineConsole {
                 $pasteText = [string](Get-Clipboard -Raw -ErrorAction Stop)
                 if (-not [string]::IsNullOrEmpty($pasteText)) {
                     $tabWidth = 4
-                    try { $tabWidth = [Math]::Max(1,[int]$MIRA_PASTE_TAB_WIDTH) } catch {}
+                    try { $tabWidth = [Math]::Max(1,[int]$GEMMA_PASTE_TAB_WIDTH) } catch {}
                     $pasteText = Normalize-GemPasteText -Text $pasteText -TabWidth $tabWidth
                     Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
                     $old = $b
                     $b = $b.Insert($c,$pasteText)
                     $c += $pasteText.Length
-                    $script:MiraHistoryIndex = -1
+                    $script:GemmaHistoryIndex = -1
                     $historySearchTerm = $null
                     Redraw $old $b $c
                 }
@@ -1069,7 +1069,7 @@ function Read-GemLineConsole {
                 $old = $b
                 $b = $b.Insert($c,$insertText)
                 $c += $insertText.Length
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 Redraw $old $b $c
             }
@@ -1092,7 +1092,7 @@ function Read-GemLineConsole {
                     $changedWord = $word.Substring(0,1).ToUpperInvariant() + $word.Substring(1).ToLowerInvariant()
                 }
                 $b = $b.Substring(0,$wordStart) + $changedWord + $b.Substring($wordEnd)
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 $c = $wordStart + $changedWord.Length
                 Redraw $old $b $c
@@ -1120,11 +1120,11 @@ function Read-GemLineConsole {
 
         # Alt+< / Alt+> jump to the oldest/newest history entry.
         if ($alt -and ($k.KeyChar -eq '<' -or $k.KeyChar -eq '>')) {
-            if ($script:MiraInputHistory.Count -gt 0) {
-                if ($script:MiraHistoryIndex -eq -1) { $script:MiraHistoryDraft = $b }
-                $script:MiraHistoryIndex = if ($k.KeyChar -eq '<') { 0 } else { $script:MiraInputHistory.Count - 1 }
+            if ($script:GemmaInputHistory.Count -gt 0) {
+                if ($script:GemmaHistoryIndex -eq -1) { $script:GemmaHistoryDraft = $b }
+                $script:GemmaHistoryIndex = if ($k.KeyChar -eq '<') { 0 } else { $script:GemmaInputHistory.Count - 1 }
                 $old = $b
-                $b = $script:MiraInputHistory[$script:MiraHistoryIndex]
+                $b = $script:GemmaInputHistory[$script:GemmaHistoryIndex]
                 $c = $b.Length
                 Redraw $old $b $c
             } else {
@@ -1154,7 +1154,7 @@ function Read-GemLineConsole {
                 $old = $b
                 $b = $b.Remove($c-1,1)
                 --$c
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 Redraw $old $b $c
             }
@@ -1166,7 +1166,7 @@ function Read-GemLineConsole {
                 Add-GemUndoSnapshot -Stack $undoStack -Buffer $b -Cursor $c
                 $old = $b
                 $b = $b.Remove($c,1)
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 $historySearchTerm = $null
                 Redraw $old $b $c
             }
@@ -1196,44 +1196,44 @@ function Read-GemLineConsole {
         }
         # MIRA INPUT HISTORY - fallback Up/Down
         if ($k.Key -eq [ConsoleKey]::UpArrow) {
-            if ($script:MiraInputHistory.Count -eq 0) {
+            if ($script:GemmaInputHistory.Count -eq 0) {
                 [Console]::Beep(700,60)
                 continue
             }
 
-            if ($script:MiraHistoryIndex -eq -1) {
-                $script:MiraHistoryDraft = $b
-                $script:MiraHistoryIndex = $script:MiraInputHistory.Count - 1
+            if ($script:GemmaHistoryIndex -eq -1) {
+                $script:GemmaHistoryDraft = $b
+                $script:GemmaHistoryIndex = $script:GemmaInputHistory.Count - 1
             }
-            elseif ($script:MiraHistoryIndex -gt 0) {
-                --$script:MiraHistoryIndex
+            elseif ($script:GemmaHistoryIndex -gt 0) {
+                --$script:GemmaHistoryIndex
             }
 
             $old = $b
-            $b = $script:MiraInputHistory[$script:MiraHistoryIndex]
+            $b = $script:GemmaInputHistory[$script:GemmaHistoryIndex]
             $c = $b.Length
             Redraw $old $b $c
             continue
         }
 
         if ($k.Key -eq [ConsoleKey]::DownArrow) {
-            if ($script:MiraHistoryIndex -eq -1) {
+            if ($script:GemmaHistoryIndex -eq -1) {
                 [Console]::Beep(700,60)
                 continue
             }
 
-            if ($script:MiraHistoryIndex -lt ($script:MiraInputHistory.Count - 1)) {
-                ++$script:MiraHistoryIndex
+            if ($script:GemmaHistoryIndex -lt ($script:GemmaInputHistory.Count - 1)) {
+                ++$script:GemmaHistoryIndex
                 $old = $b
-                $b = $script:MiraInputHistory[$script:MiraHistoryIndex]
+                $b = $script:GemmaInputHistory[$script:GemmaHistoryIndex]
                 $c = $b.Length
                 Redraw $old $b $c
             }
             else {
                 $old = $b
-                $b = $script:MiraHistoryDraft
+                $b = $script:GemmaHistoryDraft
                 $c = $b.Length
-                $script:MiraHistoryIndex = -1
+                $script:GemmaHistoryIndex = -1
                 Redraw $old $b $c
             }
             continue
@@ -1434,8 +1434,8 @@ function Read-GemLineConsole {
             elseif ($b -match '^\.kill\s+(\S*)$') {
                 $killPrefix = $matches[1]
                 $killOptions = @('last','all')
-                if ($null -ne $script:MiraTrackedProcessOrder) {
-                    $killOptions += @($script:MiraTrackedProcessOrder.ToArray() | ForEach-Object { [string]$_ })
+                if ($null -ne $script:GemmaTrackedProcessOrder) {
+                    $killOptions += @($script:GemmaTrackedProcessOrder.ToArray() | ForEach-Object { [string]$_ })
                 }
                 foreach ($item in @($killOptions | Select-Object -Unique | Where-Object { $_.StartsWith($killPrefix,[StringComparison]::OrdinalIgnoreCase) -and ('.kill ' + $_) -ne $b })) {
                     $candidateBuffers += ('.kill ' + $item); $candidateLabels += $item
@@ -1526,7 +1526,7 @@ if (-not [Char]::IsControl($k.KeyChar)) {
     # characters, and inserting into the string per char is quadratic.
     $burst = New-Object System.Text.StringBuilder
     [void]$burst.Append([string]$k.KeyChar)
-    $script:MiraHistoryIndex = -1
+    $script:GemmaHistoryIndex = -1
     $historySearchTerm = $null
 
     # Drain printable paste bursts, but defer control keys to the main loop.
@@ -1556,7 +1556,7 @@ if (-not [Char]::IsControl($k.KeyChar)) {
                 # A Tab riding inside a burst is pasted indentation, not a
                 # completion request; expand it like the bracketed path does.
                 $tabWidth = 4
-                try { $tabWidth = [Math]::Max(1,[int]$MIRA_PASTE_TAB_WIDTH) } catch {}
+                try { $tabWidth = [Math]::Max(1,[int]$GEMMA_PASTE_TAB_WIDTH) } catch {}
                 [void]$burst.Append((' ' * $tabWidth))
                 continue
             }

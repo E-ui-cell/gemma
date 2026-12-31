@@ -47,7 +47,7 @@ The modular turn machinery (`agent\Turn.ps1`, `agent\Conversation.ps1`) has a **
 
 1. **Cheap estimator**: `Get-GemmaTurnEstimatedTokens` - ~4 chars/token over text + functionCall/functionResponse JSON; images counted as 4096 tokens. No tokenizer dependency.
 2. **Whole-turn dropping**: `Limit-GemmaHistory` removes *whole oldest turns* until under the limit - this can never break functionCall/functionResponse pairing, unlike stub-based compaction which rewrites parts in place.
-3. **Configurable limit**: `$MIRA_CONTEXT_TOKENS` table (per-model keys win over per-provider); empty = react-only. NVIDIA provider reads the advertised `context_window` from its catalog.
+3. **Configurable limit**: `$GEMMA_CONTEXT_TOKENS` table (per-model keys win over per-provider); empty = react-only. NVIDIA provider reads the advertised `context_window` from its catalog.
 4. **Bounded reactive retry**: up to 3 retries; on context-length error force-trims to 4096 tokens and retries the round; `Test-GemmaContextOverflowError` matches a wide set of provider error phrasings across Gemini/OpenAI/NVIDIA.
 
 ### Known issues remaining in the modular version
