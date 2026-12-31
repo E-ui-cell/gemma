@@ -1,0 +1,632 @@
+To let an AI coding agent reliably inspect **exact wire payloads**, **end-to-end stability**, and **Windows 7 / PowerShell 5.1 compatibility** without hanging on TUI prompts or touching live APIs, the test suite must be designed around four hard constraints:
+
+1. **Zero hangs / process-level watchdogs**: Every suite runs inside a child PowerShell process with a hard timeout (`WaitForExit`) so an unclosed runspace or stray `ReadKey` can never freeze the agent.
+2. **True wire capture without admin privileges**: Use a `.NET` `[System.Net.Sockets.TcpListener]` on `127.0.0.1:0` (ephemeral loopback port) rather than `HttpListener`—because `HttpListener` fails with `Access is denied` on Windows 7 non-admin hosts unless `urlacl` is registered, whereas `TcpListener` works everywhere and captures **exact HTTP headers, raw UTF-8 JSON bytes, and real TCP SSE chunk splits**.
+3. **Full filesystem/state sandboxing**: Override `$HOME`, `$env:USERPROFILE`, `$env:LOCALAPPDATA`, and CWD per test so tests never touch real `~/.gemma/` caches or overwrite user sessions.
+4. **Machine- & AI-readable artifacts**: Capture every serialized request into `tests/.artifacts/*.json` (with API keys redacted) and expose `-DumpPayloads` and `-JsonOut` flags so the coding agent can inspect exact JSON fields directly.
+
+---
+
+## 1. Architecture Overview
+
+```text
+tests/
+  Invoke-GemmaTests.ps1              # Watchdog runner (process isolation, -Suite, -DumpPayloads, -JsonOut)
+  lib/
+    GemmaTestHarness.ps1             # Sandbox, assertions, TcpListener HTTP/SSE mock, invariant checker, leak tracker
+  Test-SyntaxAndWin7.ps1             # PS 5.1 AST check, bans PS7 syntax, bare pscustomobject@{, unguarded Win8+ cmdlets
+  Test-ProviderPayloads.ps1          # Direct payload builders + ConvertTo-Json -Depth 30 + invariant matrix + artifact dump
+  Test-TransportAndStreaming.ps1     # Real Turn.ps1 + TcpListener wire capture (SSE splits, EOF, 429, 401 rotation, overflow)
+  Test-ToolsAndPermissions.ps1       # Invokes real Invoke-GemmaToolCall + unified permission/plan/subagent deferral matrix
+  Test-ContextAndSessions.ps1        # Image token math, non-mutating projection, atomic save/resume, main.json safety
+  Test-StabilityAndSoak.ps1          # 40-turn soak loop, payload growth caps, runspace leak == 0, secret canary audit
+  Test-LineEditorAndUi.ps1           # Pure editor/paste/completion-layout/model-cache tests (no blocking ReadKey)
+  .artifacts/                        # Git-ignored; holds captured redacted wire JSON + test report.json
+```
+
+---
+
+## 2. Minimal Production Testability Hook (10 Lines)
+
+Currently `agent/Turn.ps1` and `agent/Conversation.ps1` hardcode `https://api.openai.com/...`, `https://integrate.api.nvidia.com/...`, etc., making real wire capture impossible offline. Add one tiny helper in `providers/Endpoints.ps1` and route URL lookups through it:
+
+```powershell
+# In providers/Endpoints.ps1
+function Resolve-GemmaEndpointUrl {
+    param(
+        [Parameter(Mandatory = $true)][string]$Provider,
+        [Parameter(Mandatory = $true)][string]$DefaultUrl
+    )
+    if ($null -ne $script:GemmaEndpointOverrides -and
+        $script:GemmaEndpointOverrides.ContainsKey($Provider) -and
+        -not [string]::IsNullOrWhiteSpace([string]$script:GemmaEndpointOverrides[$Provider])) {
+        return [string]$script:GemmaEndpointOverrides[$Provider]
+    }
+    return $DefaultUrl
+}
+```
+
+In `Turn.ps1` and `Conversation.ps1` (`Invoke-GemmaSimpleCompletion`), wrap each provider URL with `Resolve-GemmaEndpointUrl -Provider <id> -DefaultUrl <url>`. Zero overhead in production; enables full end-to-end TCP capture in tests.
+
+---
+
+## 3. Core Test Harness (`tests/lib/GemmaTestHarness.ps1`)
+
+PowerShell 5.1 + Win7 compatible (`TcpListener`, `ConcurrentQueue`, `Expect: 100-continue` support, automatic header redaction, payload invariant checks, runspace leak counter):
+
+```powershell
+#requires -Version 5.1
+
+$script:TestPassCount = 0
+$script:TestFailCount = 0
+$script:TestResults = New-Object 'System.Collections.Generic.List[object]'
+$script:TestSuiteStart = Get-Date
+
+function Assert-True {
+    param(
+        [bool]$Condition,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$Detail = '',
+        [string]$ArtifactPath = ''
+    )
+    $record = [pscustomobject]@{
+        Name     = $Name
+        Passed   = [bool]$Condition
+        Detail   = $Detail
+        Artifact = $ArtifactPath
+    }
+    [void]$script:TestResults.Add($record)
+    if ($Condition) {
+        $script:TestPassCount++
+        Write-Host ("  PASS  {0}" -f $Name) -ForegroundColor Green
+    } else {
+        $script:TestFailCount++
+        $extra = if ($ArtifactPath) { " [artifact: $ArtifactPath]" } else { '' }
+        Write-Host ("  FAIL  {0} :: {1}{2}" -f $Name, $Detail, $extra) -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param([object]$Actual, [object]$Expected, [Parameter(Mandatory = $true)][string]$Name, [string]$ArtifactPath = '')
+    $ok = ($Actual -ceq $Expected)
+    if (-not $ok -and ($null -eq $Actual -or $null -eq $Expected)) { $ok = ($null -eq $Actual -and $null -eq $Expected) }
+    $detail = if ($ok) { '' } else { "expected=[$Expected] actual=[$Actual]" }
+    Assert-True -Condition $ok -Name $Name -Detail $detail -ArtifactPath $ArtifactPath
+}
+
+function New-GemmaTestSandbox {
+    param([string]$Prefix = 'gemma-test')
+    $root = Join-Path ([IO.Path]::GetTempPath()) ("{0}-{1}" -f $Prefix, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $homeDir = Join-Path $root 'home'
+    $localApp = Join-Path $root 'localappdata'
+    $workDir = Join-Path $root 'workspace'
+    [void][IO.Directory]::CreateDirectory($homeDir)
+    [void][IO.Directory]::CreateDirectory($localApp)
+    [void][IO.Directory]::CreateDirectory($workDir)
+
+    $saved = @{
+        Root          = $root
+        HomeVar       = $HOME
+        UserProfile   = $env:USERPROFILE
+        LocalAppData  = $env:LOCALAPPDATA
+        Location      = (Get-Location).Path
+        SessOverride  = $script:GemmaSessionDirectoryOverride
+        EndOverrides  = $script:GemmaEndpointOverrides
+        NoInteractive = $script:GemmaNoInteractivePrompts
+    }
+
+    Set-Variable -Name HOME -Value $homeDir -Scope Global -Force
+    $env:USERPROFILE = $homeDir
+    $env:LOCALAPPDATA = $localApp
+    $script:GemmaSessionDirectoryOverride = Join-Path $homeDir '.gemma\sessions'
+    $script:GemmaNoInteractivePrompts = $true
+    Set-Location -LiteralPath $workDir
+    return $saved
+}
+
+function Remove-GemmaTestSandbox {
+    param([Parameter(Mandatory = $true)][hashtable]$Sandbox)
+    try { Set-Location -LiteralPath $Sandbox.Location } catch {}
+    try { Set-Variable -Name HOME -Value $Sandbox.HomeVar -Scope Global -Force } catch {}
+    $env:USERPROFILE = $Sandbox.UserProfile
+    $env:LOCALAPPDATA = $Sandbox.LocalAppData
+    $script:GemmaSessionDirectoryOverride = $Sandbox.SessOverride
+    $script:GemmaEndpointOverrides = $Sandbox.EndOverrides
+    $script:GemmaNoInteractivePrompts = $Sandbox.NoInteractive
+    if (Test-Path -LiteralPath $Sandbox.Root) {
+        Remove-Item -LiteralPath $Sandbox.Root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Save-GemmaTestArtifact {
+    param(
+        [Parameter(Mandatory = $true)][string]$GemmaRoot,
+        [Parameter(Mandatory = $true)][string]$SuiteName,
+        [Parameter(Mandatory = $true)][string]$CaseName,
+        [Parameter(Mandatory = $true)][object]$Data
+    )
+    $dir = Join-Path (Join-Path (Join-Path $GemmaRoot 'tests') '.artifacts') $SuiteName
+    [void][IO.Directory]::CreateDirectory($dir)
+    $safe = ($CaseName -replace '[^A-Za-z0-9._-]', '_')
+    $path = Join-Path $dir ($safe + '.json')
+    $json = $Data | ConvertTo-Json -Depth 40
+    [IO.File]::WriteAllText($path, $json, [Text.UTF8Encoding]::new($false))
+    if ($env:GEMMA_TEST_DUMP_PAYLOADS -eq '1') {
+        Write-Host ("--- ARTIFACT [{0}/{1}] ---" -f $SuiteName, $CaseName) -ForegroundColor DarkCyan
+        Write-Host $json -ForegroundColor Gray
+    }
+    return $path
+}
+
+function Assert-NoSecretLeak {
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][string[]]$Canaries,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $leaked = @()
+    foreach ($c in $Canaries) {
+        if (-not [string]::IsNullOrEmpty($c) -and $Text.IndexOf($c, [StringComparison]::Ordinal) -ge 0) {
+            $leaked += $c
+        }
+    }
+    Assert-True ($leaked.Count -eq 0) $Name ("leaked canary secret(s): " + ($leaked -join ', '))
+}
+
+# ----------------------------------------------------------------------------
+# Pure .NET Loopback TcpListener Mock Server (PS 5.1 / Win7 safe, zero URLACL)
+# ----------------------------------------------------------------------------
+function Start-GemmaMockHttpServer {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+
+    $state = [hashtable]::Synchronized(@{
+        Stop      = $false
+        Requests  = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]')
+        Responses = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]')
+        Errors    = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]')
+    })
+
+    $rs = [Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs.Open()
+    $ps = [Management.Automation.PowerShell]::Create()
+    $ps.Runspace = $rs
+
+    $serverLoop = {
+        param($Listener, $State)
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $readHeaderBlock = {
+            param($Stream)
+            $ms = New-Object System.IO.MemoryStream
+            $buf = New-Object byte[] 1
+            $matched = 0
+            while ($true) {
+                $n = $Stream.Read($buf, 0, 1)
+                if ($n -le 0) { break }
+                $ms.WriteByte($buf[0])
+                $b = $buf[0]
+                if (($matched -eq 0 -or $matched -eq 2) -and $b -eq 13) { $matched++ }
+                elseif (($matched -eq 1 -or $matched -eq 3) -and $b -eq 10) { $matched++; if ($matched -eq 4) { break } }
+                elseif ($b -eq 13) { $matched = 1 }
+                else { $matched = 0 }
+                if ($ms.Length -gt 65536) { break }
+            }
+            return $utf8.GetString($ms.ToArray())
+        }
+
+        while (-not $State.Stop) {
+            try {
+                if (-not $Listener.Pending()) { Start-Sleep -Milliseconds 10; continue }
+                $client = $Listener.AcceptTcpClient()
+                $client.ReceiveTimeout = 5000
+                $client.SendTimeout = 5000
+                try {
+                    $stream = $client.GetStream()
+                    $rawHeaders = & $readHeaderBlock $stream
+                    if ([string]::IsNullOrWhiteSpace($rawHeaders)) { continue }
+                    $headerLines = @($rawHeaders -split "`r`n" | Where-Object { $_ -ne '' })
+                    $reqParts = $headerLines[0] -split '\s+'
+                    $method = if ($reqParts.Count -ge 1) { $reqParts[0] } else { 'GET' }
+                    $path = if ($reqParts.Count -ge 2) { $reqParts[1] } else { '/' }
+
+                    $headers = @{}
+                    $redacted = @{}
+                    $contentLength = 0
+                    for ($i = 1; $i -lt $headerLines.Count; $i++) {
+                        $idx = $headerLines[$i].IndexOf(':')
+                        if ($idx -le 0) { continue }
+                        $hk = $headerLines[$i].Substring(0, $idx).Trim()
+                        $hv = $headerLines[$i].Substring($idx + 1).Trim()
+                        $headers[$hk.ToLowerInvariant()] = $hv
+                        if ($hk -imatch '^(authorization|x-goog-api-key|x-api-key)$') {
+                            $redacted[$hk] = ("[REDACTED:len={0}]" -f $hv.Length)
+                        } else {
+                            $redacted[$hk] = $hv
+                        }
+                        if ($hk -ieq 'Content-Length') { [void][int]::TryParse($hv, [ref]$contentLength) }
+                    }
+
+                    if ($headers['expect'] -match '100-continue') {
+                        $cont = $utf8.GetBytes("HTTP/1.1 100 Continue`r`n`r`n")
+                        $stream.Write($cont, 0, $cont.Length)
+                        $stream.Flush()
+                    }
+
+                    $bodyText = ''
+                    if ($contentLength -gt 0) {
+                        $bodyBytes = New-Object byte[] $contentLength
+                        $offset = 0
+                        while ($offset -lt $contentLength) {
+                            $r = $stream.Read($bodyBytes, $offset, $contentLength - $offset)
+                            if ($r -le 0) { break }
+                            $offset += $r
+                        }
+                        $bodyText = $utf8.GetString($bodyBytes, 0, $offset)
+                    }
+
+                    $parsedJson = $null
+                    try { if ($bodyText) { $parsedJson = $bodyText | ConvertFrom-Json -ErrorAction Stop } } catch {}
+
+                    $State.Requests.Enqueue([pscustomobject]@{
+                        Method          = $method
+                        Path            = $path
+                        Headers         = $headers
+                        RedactedHeaders = $redacted
+                        RawBody         = $bodyText
+                        BodyBytes       = $contentLength
+                        ParsedJson      = $parsedJson
+                    })
+
+                    $spec = $null
+                    if (-not $State.Responses.TryDequeue([ref]$spec)) {
+                        $spec = @{ Status = 500; Body = '{"error":{"message":"No mock response queued"}}' }
+                    }
+
+                    $status = if ($spec.Status) { [int]$spec.Status } else { 200 }
+                    $statusText = switch ($status) { 200 { 'OK' } 400 { 'Bad Request' } 401 { 'Unauthorized' } 429 { 'Too Many Requests' } 503 { 'Service Unavailable' } default { 'Status' } }
+                    $respHeaders = New-Object System.Text.StringBuilder
+                    [void]$respHeaders.Append("HTTP/1.1 $status $statusText`r`n")
+                    [void]$respHeaders.Append("Connection: close`r`n")
+                    if ($null -ne $spec.Headers) {
+                        foreach ($k in $spec.Headers.Keys) {
+                            [void]$respHeaders.Append(("{0}: {1}`r`n" -f $k, $spec.Headers[$k]))
+                        }
+                    }
+
+                    if ($null -ne $spec.SseChunks) {
+                        [void]$respHeaders.Append("Content-Type: text/event-stream; charset=utf-8`r`n")
+                        [void]$respHeaders.Append("Cache-Control: no-cache`r`n`r`n")
+                        $hb = $utf8.GetBytes($respHeaders.ToString())
+                        $stream.Write($hb, 0, $hb.Length)
+                        $stream.Flush()
+                        foreach ($chunk in @($spec.SseChunks)) {
+                            $cb = $utf8.GetBytes([string]$chunk)
+                            $stream.Write($cb, 0, $cb.Length)
+                            $stream.Flush()
+                            if ($spec.ChunkDelayMs -gt 0) { Start-Sleep -Milliseconds ([int]$spec.ChunkDelayMs) }
+                        }
+                    } else {
+                        $respBody = if ($null -ne $spec.Body) { [string]$spec.Body } else { '' }
+                        $bb = $utf8.GetBytes($respBody)
+                        [void]$respHeaders.Append("Content-Type: application/json; charset=utf-8`r`n")
+                        [void]$respHeaders.Append(("Content-Length: {0}`r`n`r`n" -f $bb.Length))
+                        $hb = $utf8.GetBytes($respHeaders.ToString())
+                        $stream.Write($hb, 0, $hb.Length)
+                        if ($bb.Length -gt 0) { $stream.Write($bb, 0, $bb.Length) }
+                        $stream.Flush()
+                    }
+                } catch {
+                    $State.Errors.Enqueue([string]$_.Exception.Message)
+                } finally {
+                    try { $client.Close() } catch {}
+                }
+            } catch {
+                if (-not $State.Stop) { $State.Errors.Enqueue([string]$_.Exception.Message) }
+            }
+        }
+    }
+
+    [void]$ps.AddScript($serverLoop).AddArgument($listener).AddArgument($state)
+    $async = $ps.BeginInvoke()
+
+    return [pscustomobject]@{
+        BaseUrl    = ("http://127.0.0.1:{0}" -f $port)
+        Port       = $port
+        Listener   = $listener
+        State      = $state
+        PowerShell = $ps
+        Runspace   = $rs
+        Async      = $async
+    }
+}
+
+function Stop-GemmaMockHttpServer {
+    param([Parameter(Mandatory = $true)][object]$Server)
+    $Server.State.Stop = $true
+    try { $Server.Listener.Stop() } catch {}
+    try { [void]$Server.PowerShell.EndInvoke($Server.Async) } catch {}
+    try { $Server.PowerShell.Dispose() } catch {}
+    try { $Server.Runspace.Close(); $Server.Runspace.Dispose() } catch {}
+}
+
+function Test-PayloadInvariants {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('gemini','antigravity','openai-chat','openai-responses','nvidia')][string]$Kind,
+        [Parameter(Mandatory = $true)][string]$RawJson,
+        [Parameter(Mandatory = $true)][object]$Body,
+        [bool]$ExpectVision = $true
+    )
+    $errors = New-Object 'System.Collections.Generic.List[string]'
+
+    # 1. Never leak PowerShell runtime objects or code
+    if ($RawJson -match 'System\.Management\.Automation|ErrorRecord|ScriptBlock|FunctionInfo') {
+        [void]$errors.Add('Serialized JSON leaked PowerShell/CLR runtime object text.')
+    }
+
+    # 2. Provider-specific schema invariants
+    switch ($Kind) {
+        { $_ -in @('openai-chat','nvidia') } {
+            if ($Body.stream -eq $false -and $null -ne $Body.PSObject.Properties['stream_options']) {
+                [void]$errors.Add('stream_options sent while stream=false (known HTTP 400 bug).')
+            }
+            $msgs = @($Body.messages)
+            # Every 'tool' role message must match a preceding assistant tool_call id
+            $seenIds = @{}
+            foreach ($m in $msgs) {
+                if ($m.role -eq 'assistant' -and $null -ne $m.tool_calls) {
+                    $batchIds = @{}
+                    foreach ($tc in @($m.tool_calls)) {
+                        if ([string]::IsNullOrWhiteSpace([string]$tc.id)) { [void]$errors.Add('Empty tool_call.id'); continue }
+                        if ($batchIds.ContainsKey([string]$tc.id)) { [void]$errors.Add("Duplicate tool_call.id '$($tc.id)' in same batch") }
+                        $batchIds[[string]$tc.id] = $true
+                        $seenIds[[string]$tc.id] = $true
+                    }
+                } elseif ($m.role -eq 'tool') {
+                    if (-not $seenIds.ContainsKey([string]$m.tool_call_id)) {
+                        [void]$errors.Add("Orphan tool message with tool_call_id='$($m.tool_call_id)'")
+                    }
+                }
+                if (-not $ExpectVision -and $m.content -is [array]) {
+                    foreach ($part in @($m.content)) {
+                        if ($part.type -eq 'image_url') { [void]$errors.Add('image_url sent to non-vision model!') }
+                    }
+                }
+            }
+            if ($Kind -eq 'openai-chat' -and $Body.reasoning_effort -and $Body.reasoning_effort -ne 'none' -and $null -ne $Body.PSObject.Properties['temperature']) {
+                [void]$errors.Add('temperature sent alongside non-none OpenAI reasoning_effort.')
+            }
+        }
+        'openai-responses' {
+            $callIds = @{}
+            foreach ($item in @($Body.input)) {
+                if ($item.type -eq 'function_call') { $callIds[[string]$item.call_id] = $true }
+                elseif ($item.type -eq 'function_call_output') {
+                    if (-not $callIds.ContainsKey([string]$item.call_id)) {
+                        [void]$errors.Add("Orphan function_call_output call_id='$($item.call_id)'")
+                    }
+                }
+                if (-not $ExpectVision -and $item.content -is [array]) {
+                    foreach ($part in @($item.content)) {
+                        if ($part.type -eq 'input_image') { [void]$errors.Add('input_image sent to non-vision Responses model!') }
+                    }
+                }
+            }
+        }
+        { $_ -in @('gemini','antigravity') } {
+            foreach ($turn in @($Body.contents)) {
+                if ($null -ne $turn.PSObject.Properties['openaiOutputItems']) {
+                    [void]$errors.Add('Provider-private openaiOutputItems leaked into Gemini/Antigravity payload.')
+                }
+                if ($turn.role -notin @('user','model')) {
+                    [void]$errors.Add("Invalid Gemini turn role '$($turn.role)'")
+                }
+                if (-not $ExpectVision) {
+                    foreach ($p in @($turn.parts)) {
+                        if ($null -ne $p.inline_data -or $null -ne $p.inlineData) {
+                            [void]$errors.Add('inline_data sent to non-vision Gemini/Antigravity model!')
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return @($errors.ToArray())
+}
+
+function Get-GemmaOpenRunspaceCount {
+    return @(Get-Runspace | Where-Object { $_.RunspaceStateInfo.State -eq 'Opened' }).Count
+}
+```
+
+---
+
+## 4. Process-Isolated Test Runner (`tests/Invoke-GemmaTests.ps1`)
+
+The AI agent executes **one command**. Each test suite runs in a fresh PowerShell process with a hard timeout so hung runspaces or deadlocks fail fast instead of stalling the agent:
+
+```powershell
+#requires -Version 5.1
+param(
+    [string[]]$Suite = @(),
+    [switch]$DumpPayloads,
+    [string]$JsonOut = '',
+    [int]$TimeoutSec = 45
+)
+
+$ErrorActionPreference = 'Stop'
+$testsDir = $PSScriptRoot
+$gemmaRoot = Split-Path -Parent $testsDir
+
+$allSuites = @(Get-ChildItem -LiteralPath $testsDir -Filter 'Test-*.ps1' -File | Sort-Object Name)
+if ($Suite.Count -gt 0) {
+    $allSuites = @($allSuites | Where-Object {
+        $base = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+        foreach ($s in $Suite) { if ($base -like "*$s*") { return $true } }
+        return $false
+    })
+}
+
+$exe = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh' } else { Join-Path $PSHOME 'powershell.exe' }
+if (-not (Test-Path -LiteralPath $exe)) { $exe = (Get-Process -Id $PID).Path }
+
+$oldDump = $env:GEMMA_TEST_DUMP_PAYLOADS
+$env:GEMMA_TEST_DUMP_PAYLOADS = if ($DumpPayloads) { '1' } else { '0' }
+
+$report = New-Object 'System.Collections.Generic.List[object]'
+$failedSuites = 0
+$totalSw = [Diagnostics.Stopwatch]::StartNew()
+
+try {
+    foreach ($file in $allSuites) {
+        $suiteSw = [Diagnostics.Stopwatch]::StartNew()
+        Write-Host ("=== RUN {0} ===" -f $file.Name) -ForegroundColor Cyan
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = ('-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -GemmaRoot "{1}"' -f $file.FullName, $gemmaRoot)
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+
+        $finished = $proc.WaitForExit($TimeoutSec * 1000)
+        $suiteSw.Stop()
+
+        if (-not $finished) {
+            try { $proc.Kill() } catch {}
+            $failedSuites++
+            Write-Host ("  TIMEOUT after {0}s: {1}" -f $TimeoutSec, $file.Name) -ForegroundColor Red
+            [void]$report.Add([pscustomobject]@{ Suite = $file.Name; Status = 'TIMEOUT'; ExitCode = -1; ElapsedMs = $suiteSw.ElapsedMilliseconds })
+            continue
+        }
+
+        [void]$outTask.Wait(); [void]$errTask.Wait()
+        $stdout = [string]$outTask.Result
+        $stderr = [string]$errTask.Result
+        if ($stdout) { Write-Host $stdout.TrimEnd() }
+        if ($stderr) { Write-Host $stderr.TrimEnd() -ForegroundColor Red }
+
+        $ok = ($proc.ExitCode -eq 0)
+        if (-not $ok) { $failedSuites++ }
+        [void]$report.Add([pscustomobject]@{
+            Suite     = $file.Name
+            Status    = if ($ok) { 'PASS' } else { 'FAIL' }
+            ExitCode  = $proc.ExitCode
+            ElapsedMs = $suiteSw.ElapsedMilliseconds
+        })
+    }
+} finally {
+    $env:GEMMA_TEST_DUMP_PAYLOADS = $oldDump
+    $totalSw.Stop()
+}
+
+Write-Host ""
+Write-Host ("SUMMARY: {0}/{1} suite(s) passed in {2} ms" -f ($allSuites.Count - $failedSuites), $allSuites.Count, $totalSw.ElapsedMilliseconds) -ForegroundColor $(if ($failedSuites -eq 0) { 'Green' } else { 'Red' })
+if ($JsonOut) {
+    $dir = Split-Path -Parent $JsonOut
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    @{ TotalMs = $totalSw.ElapsedMilliseconds; FailedSuites = $failedSuites; Suites = @($report.ToArray()) } |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $JsonOut -Encoding UTF8
+}
+if ($failedSuites -gt 0) { exit 1 }
+exit 0
+```
+
+---
+
+## 5. What Each Suite Must Test & Inspect
+
+### Suite 1: `tests/Test-SyntaxAndWin7.ps1` (Static + Load Purity)
+- **AST parse across all `.ps1` files**; fail on PS7-only syntax (`NullCoalescingExpressionAst`, `TernaryExpressionAst`, `PipelineChainAst`, `-Parallel`, `CommandAst` for bare `pscustomobject`, `TypeExpressionAst` `[Path]` without `IO.`).
+- **Dot-source purity check**: Capture `[Console]::Out`, `[Console]::Buffer` / `Clear-Host` mock, and HTTP activity while loading every module in `gemma.ps1` order with `$script:OneShot = $false` — assert **zero screen clears, zero banner output, zero network calls during module load**.
+- **Win7 API safety**: Assert `windows/Native.ps1` checks OS version before calling `ms-settings:` and provides fallback when `Get-DnsClientServerAddress` / `Test-NetConnection` are absent.
+
+### Suite 2: `tests/Test-ProviderPayloads.ps1` (Payload Inspection Matrix)
+Constructs a **canonical golden conversation** containing:
+- Multi-turn `user` + `model` history
+- `thought` + `thoughtSignature` parts
+- `openaiOutputItems` (provider-private field)
+- Parallel `functionCall` batch (both with IDs and *without* IDs, to catch the `$callIndex++` bug!)
+- `screenshot` tool `functionResponse` + `inline_data` PNG bytes
+- User `.shot` PNG attachment + large historical `functionResponse` output (`12,000` chars)
+
+Then builds and serializes (`ConvertTo-Json -Depth 30`) requests across **all providers**, saving each to `tests/.artifacts/ProviderPayloads/*.json`, and runs `Test-PayloadInvariants`:
+
+| Case | Specific Assertions on Serialized JSON |
+| :--- | :--- |
+| `nvidia-thinking` (`qwen/qwen4-35b-a3b`) | `stream=false` -> NO `stream_options`; reasoning kwargs match model capability; older tool outputs bounded while live `$Contents` stays untouched; parallel tool call IDs unique (`call_..._0`, `call_..._1`) |
+| `nvidia-text-only-vision-gate` (`nemotron-550b`) | `.shot` / `screenshot` blocked or `inline_data` downgraded to text stub -> **ZERO `image_url` parts in serialized JSON** (`ExpectVision = $false`) |
+| `nvidia-non-reasoning` (`gemma-3-12b-it`) | **ZERO `reasoning_effort` and ZERO `chat_template_kwargs`** even when `.effort high` is active |
+| `openai-responses` (`gpt-6-luna`) | Uses `input` + `instructions` (not `messages`); `openaiOutputItems` preserved; `function_call_output.call_id` matches `function_call.call_id`; `screenshot` image encoded as `input_image` |
+| `openai-chat` (`gpt-4o`) | Tool `role='tool'` messages emitted AND `screenshot` image attached in paired `role='user'` `image_url` message (never silently dropped!); `temperature` omitted if `reasoning_effort != 'none'` |
+| `gemini` & `antigravity` | `openaiOutputItems` stripped; `thoughtSignature` preserved; parallel `functionResponse` parts grouped into single `user` turn; `thinkingLevel`/`thinkingBudget` mapped; no double-mutation of `$Contents` |
+| `payload-guard-poison` | Foreign `ScriptBlock`, `ErrorRecord`, non-string `text`, bare string normalized/removed; valid `ConvertTo-Json` round-trip |
+
+### Suite 3: `tests/Test-TransportAndStreaming.ps1` (Real `Turn.ps1` Wire Stability)
+Uses `Start-GemmaMockHttpServer` (`TcpListener` on `127.0.0.1:0`) + `Resolve-GemmaEndpointUrl` overrides so **the real `Turn.ps1` / `Conversation.ps1` code executes end-to-end**:
+
+1. **SSE Chunk & Multibyte Splitting**: Stream `"Привіт "` + `"world "` + `"🚀"` split mid-event across 5 TCP packets -> verify final assistant reply, `usageMetadata` token sums, and captured request JSON artifact.
+2. **SSE EOF Truncation Safety**: Send partial SSE delta stream and close socket **without `[DONE]` or `finish_reason`** -> assert turn throws error AND `Rollback-GemmaTurn` restores `$Contents.Count` to `$turnStartCount` (partial reply is NOT committed to history).
+3. **Key Rotation & Header Redaction**: Seed 2 keys (`CANARY_KEY_1`, `CANARY_KEY_2`). Queue `HTTP 401` then `HTTP 200` -> verify server received 2 requests, slot 1 then slot 2, `$Gemma*ApiKeyIndex` advanced, and artifact headers are `[REDACTED]`.
+4. **Rate-Limit `Retry-After` Parsing**: Queue `HTTP 429` with `Retry-After: 0` (and RFC 9110 HTTP-date `+1s`) -> verify automatic retry succeeds without crashing.
+5. **Context Overflow Recovery**: Queue `HTTP 400 {"error":{"message":"maximum context length exceeded"}}`, then `HTTP 200`. Pre-populate 10 old turns + current turn with `.shot` image -> assert retry trims **old turns** while keeping **current turn's `.shot` image** in the 2nd wire request!
+6. **`/compact` Across Providers**: Run `Invoke-GemmaCompact` while `$script:Provider = 'antigravity'`, `'openai'`, `'nvidia'`, `'gemini'` against the mock server -> verify it succeeds on all 4 and inspect the compaction prompt payload.
+
+### Suite 4: `tests/Test-ToolsAndPermissions.ps1`
+1. **Real `Invoke-GemmaToolCall` Dispatch**:
+   - `run_powershell` foreground (`$elevated = $false`, verifying `-Elevated` parameter binding works!).
+   - `run_powershell` background + `get_background_output` + `stop_background_command`.
+   - `run_cmd` (`cmd /c echo ok`).
+   - `read_file` (verifies line numbers + `offset`/`limit`), `edit_file` (single occurrence, CRLF file edited with LF `old_string`, `replace_all`, duplicate-match error), `write_file` (new `.ps1` gets UTF-8 BOM), `grep_files` (skips `.git` and `node_modules`).
+2. **Unified Permission Matrix**:
+   - `ask` mode auto-runs `Test-GemmaCommandReadOnly` (`git status`, `Get-ChildItem`) and prompts on mutating (`Remove-Item`).
+   - `plan` mode (`.chat plan` AND `.agent plan`) blocks mutating `run_powershell`, `run_cmd`, `edit_file`, `write_file`.
+   - Untrusted project agent (`.gemma/agents/evil.md` with `run_powershell: allow`) clamps mutating `allow` -> `ask`.
+   - Subagent mode (`$script:GemmaNoInteractivePrompts = $true`) **never blocks on `Read-Host`/`ReadKey`**; returns `deferred = $true`.
+   - Batch cancellation: if tool 1 of 2 is cancelled by user, tool 2 is marked `skipped = $true` and never runs.
+
+### Suite 5: `tests/Test-ContextAndSessions.ps1`
+1. **Image Token Estimator Check**: Turn with a 1 MB base64 PNG estimates `< 5,000` tokens (not `~250,000`!), so 10 prior text turns are NOT wiped on `.shot`.
+2. **Non-Mutating Request Projection**: Run `ConvertTo-GemmaRequestContents` with 10 tool calls and 5 images -> verify request payload is bounded while original `$Contents` keeps full strings.
+3. **Text Attachment Offload**: User turn with 3,000-char prompt + 15,000-char `[File content of foo.txt]:` -> `Offload-GemmaCompletedTextAttachments` spills only the file body and preserves the 3,000-char prompt intact.
+4. **Session Protection & Resume**:
+   - Pre-seed `~/.gemma/sessions/main.json` with a saved session. Start a fresh session state, run turn 1 -> **assert old `main.json` was NOT overwritten**.
+   - Atomic write, `/resume` round-trip, `../` traversal rejection, and absence of `thoughtSignature`/`openaiOutputItems`/base64 media inside saved session JSON.
+
+### Suite 6: `tests/Test-StabilityAndSoak.ps1`
+Runs a **40-turn automated session** against `Start-GemmaMockHttpServer` alternating between:
+- Normal text turns
+- Multi-round `run_powershell` + `read_file` + `edit_file` tool loops
+- `.shot` / `screenshot` turns + large file reads (`> 24 KB` spill)
+- `/compact` + simulated context overflow + simulated `Ctrl+C` / failed request rollback
+
+Asserts after 40 turns:
+- **Zero runspace leaks**: `(Get-GemmaOpenRunspaceCount)` after `Stop-AllGemmaRuntimeResources` == baseline count before test (`delta == 0`).
+- **Bounded request payload size**: Capture `BodyBytes` of every wire request; verify request #40 doesn't grow monotonically with old screenshots/spilled outputs.
+- **Zero canary leaks**: Scan all `.artifacts/`, session files, spill files, and stdout for seeded canary keys (`sk-CANARY-...`, `nvapi-CANARY-...`, `AIza-CANARY-...`).
+- **Settings persistence**: `.settings` saved -> reloaded cleanly in a fresh state.
+
+---
+
+## 6. How the AI Coding Agent Uses This Loop
+
+Give your coding agent this exact verification workflow after every task:
+
+```powershell
+# 1. Fast full verification (offline, process-isolated, < 15s)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-GemmaTests.ps1 -JsonOut .\tests\.artifacts\report.json
+
+# 2. Inspect exact wire JSON payloads for a provider change
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-GemmaTests.ps1 -Suite ProviderPayloads,TransportAndStreaming -DumpPayloads
+
+# 3. Inspect a specific failed wire request artifact directly with read_file
+# -> tests\.artifacts\TransportAndStreaming\<case>.json
+```
+
+**Why this works so well for an AI agent:**
+- If a payload field (`stream_options`, `reasoning_effort`, `tool_call_id`, `image_url`) is wrong, the agent sees the **exact serialized JSON** alongside the invariant failure reason instead of guessing from an opaque HTTP 400.
+- If a fix introduces a runspace leak, infinite retry loop, or PS 5.1 syntax incompatibility, the 45s process watchdog and `Test-SyntaxAndWin7` + `Test-StabilityAndSoak` catch it deterministically in seconds.
