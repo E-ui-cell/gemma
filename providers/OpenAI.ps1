@@ -81,6 +81,7 @@ function ConvertTo-GemmaOpenAIMessages {
                     $callId = if ($call.id) { [string]$call.id } else { 'call_' + (([string]$call.name) -replace '[^\w]', '_') + '_' + $toolBatchIndex + '_' + $callIndex }
                     $arguments = $call.args | ConvertTo-Json -Depth 20 -Compress
                     [void]$toolCalls.Add(@{ id=$callId; type='function'; function=@{ name=[string]$call.name; arguments=$arguments } })
+                    $callIndex++
                 }
                 $message.tool_calls = @($toolCalls.ToArray())
             }

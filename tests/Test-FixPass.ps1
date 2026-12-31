@@ -73,6 +73,119 @@ foreach ($fn in @('Get-GemmaToolConfiguration', 'Build-GemmaNvidiaChatPayload', 
     Assert-True ($null -ne (Get-Command $fn -ErrorAction SilentlyContinue)) ("function present: {0}" -f $fn)
 }
 
+# ---------------------------------------------------------------------------
+# S2b - confirmed review regressions: elevated tool routing, fallback call IDs,
+#       and Antigravity request signatures.
+# ---------------------------------------------------------------------------
+Write-Host "[S2b] Review regression checks" -ForegroundColor Cyan
+$powerShellToolCommand = Get-Command Invoke-GemmaPowerShellTool -ErrorAction SilentlyContinue
+Assert-True ($null -ne $powerShellToolCommand -and $powerShellToolCommand.Parameters.ContainsKey('Elevated')) "run_powershell accepts the elevated argument"
+$savedPermissionState = @{
+    ExecutionPermission = $script:ExecutionPermission
+    ChatMode = $script:ChatMode
+    GemmaNoInteractivePrompts = $script:GemmaNoInteractivePrompts
+    ApprovedCommandPatterns = $script:ApprovedCommandPatterns
+}
+$savedPermissionFunctions = @{
+    ReadOnly = (Get-Item Function:\Test-GemmaCommandReadOnly).ScriptBlock
+    AgentPermission = (Get-Item Function:\Resolve-GemmaAgentPermission).ScriptBlock
+    ApprovalDecision = (Get-Item Function:\Get-GemmaApprovalDecision).ScriptBlock
+}
+try {
+    $script:ExecutionPermission = 'ask'
+    $script:ChatMode = ''
+    $script:GemmaNoInteractivePrompts = $false
+    $script:ApprovedCommandPatterns = @{ 'Get-Item test' = $true }
+    $script:GemmaApprovalDecisionCount = 0
+    Set-Item Function:\Test-GemmaCommandReadOnly -Value { param([string]$Command) return $true }
+    Set-Item Function:\Resolve-GemmaAgentPermission -Value { param([string]$ToolName, [string]$Command) return 'allow' }
+    Set-Item Function:\Get-GemmaApprovalDecision -Value {
+        param([string]$Prompt)
+        $script:GemmaApprovalDecisionCount++
+        return @{ approved = $false; cancelled = $false; output = 'declined in regression test' }
+    }
+    $elevatedAuthorization = Resolve-GemmaShellAuthorization -ToolName 'run_powershell' -Command 'Get-Item test' -Elevated $true
+    Assert-True (-not $elevatedAuthorization.approved -and $script:GemmaApprovalDecisionCount -eq 1) "elevated commands still require explicit approval despite ordinary command approval"
+} finally {
+    Set-Item Function:\Test-GemmaCommandReadOnly -Value $savedPermissionFunctions.ReadOnly
+    Set-Item Function:\Resolve-GemmaAgentPermission -Value $savedPermissionFunctions.AgentPermission
+    Set-Item Function:\Get-GemmaApprovalDecision -Value $savedPermissionFunctions.ApprovalDecision
+    $script:ExecutionPermission = $savedPermissionState.ExecutionPermission
+    $script:ChatMode = $savedPermissionState.ChatMode
+    $script:GemmaNoInteractivePrompts = $savedPermissionState.GemmaNoInteractivePrompts
+    $script:ApprovedCommandPatterns = $savedPermissionState.ApprovedCommandPatterns
+    Remove-Variable GemmaApprovalDecisionCount -Scope Script -ErrorAction SilentlyContinue
+}
+$openAiContents = @(
+    @{ role = 'model'; parts = @(
+        @{ functionCall = @{ name = 'read_file'; args = @{ path = 'a.txt' } } },
+        @{ functionCall = @{ name = 'read_file'; args = @{ path = 'b.txt' } } }
+    ) },
+    @{ role = 'user'; parts = @(
+        @{ functionResponse = @{ name = 'read_file'; response = @{ output = 'a' } } },
+        @{ functionResponse = @{ name = 'read_file'; response = @{ output = 'b' } } }
+    ) }
+)
+$openAiMessages = @(ConvertTo-GemmaOpenAIMessages -SystemInstruction $null -Contents $openAiContents)
+$generatedCallIds = @($openAiMessages[0].tool_calls | ForEach-Object { [string]$_.id })
+$generatedResponseIds = @($openAiMessages | Where-Object { $_.role -eq 'tool' } | ForEach-Object { [string]$_.tool_call_id })
+Assert-True ($generatedCallIds.Count -eq 2 -and $generatedCallIds[0] -ne $generatedCallIds[1]) "parallel OpenAI fallback tool-call IDs are unique"
+Assert-True (($generatedCallIds -join ',') -eq ($generatedResponseIds -join ',')) "generated OpenAI call IDs pair with fallback tool responses"
+$antigravityTokenCommand = Get-Command Get-AntigravityAccessToken -ErrorAction SilentlyContinue
+$antigravityRequestCommand = Get-Command Invoke-GemmaAntigravityRequest -ErrorAction SilentlyContinue
+Assert-True ($null -ne $antigravityTokenCommand -and $antigravityTokenCommand.Parameters.ContainsKey('Path')) "Antigravity token helper accepts an explicit token path"
+Assert-True ($null -ne $antigravityRequestCommand -and $antigravityRequestCommand.Parameters.ContainsKey('RequestType')) "Antigravity request helper accepts request type"
+$nvidiaSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'providers/Nvidia.ps1') -Raw
+Assert-True ($nvidiaSource.Contains('[IO.Path]::GetFullPath($CachePath)') -and $nvidiaSource.Contains("'-EncodedCommand'")) "NVIDIA catalog refresh uses a safely encoded background script"
+$turnSourceForLastStep = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Turn.ps1') -Raw
+Assert-True ($turnSourceForLastStep.Contains('[pscustomobject]@{ role = ''user''')) "last-step prompt uses valid PowerShell object syntax"
+
+# ---------------------------------------------------------------------------
+# S2c - session and payload integrity regressions from the review.
+# ---------------------------------------------------------------------------
+Write-Host "[S2c] Session and payload integrity checks" -ForegroundColor Cyan
+$savedSessionDirectoryOverride = $script:GemmaSessionDirectoryOverride
+$sessionTestDirectory = Join-Path ([IO.Path]::GetTempPath()) ('gemma-fixpass-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($sessionTestDirectory)
+    $script:GemmaSessionDirectoryOverride = $sessionTestDirectory
+    $mainSessionPath = Get-GemmaSessionFilePath -Name 'main'
+    [IO.File]::WriteAllText($mainSessionPath, 'existing session must survive')
+    $initialSessionName = Get-GemmaInitialSessionName
+    Assert-True ($initialSessionName -ne 'main' -and [IO.File]::ReadAllText($mainSessionPath) -eq 'existing session must survive') "fresh session selection never reuses or overwrites an existing main session"
+} finally {
+    $script:GemmaSessionDirectoryOverride = $savedSessionDirectoryOverride
+    if ([IO.Directory]::Exists($sessionTestDirectory)) { Remove-Item -LiteralPath $sessionTestDirectory -Recurse -Force }
+}
+
+$largeImageData = 'A' * 800000
+$largeImageEstimate = Get-GemmaTurnEstimatedTokens -Turn @{ parts = @(@{ inline_data = @{ data = $largeImageData } }) }
+Assert-True ($largeImageEstimate -eq 2048) "base64 image size does not inflate the text token estimate"
+
+$overflowHistory = New-Object System.Collections.ArrayList
+[void]$overflowHistory.Add(@{ role = 'user'; parts = @(@{ inline_data = @{ data = 'older-image' } }) })
+[void]$overflowHistory.Add(@{ role = 'user'; parts = @(@{ inline_data = @{ data = 'current-image' } }) })
+$removedOldImages = Remove-GemmaConsumedImages -History $overflowHistory -ToIndex 1
+Assert-True ($removedOldImages -eq 1 -and $null -ne $overflowHistory[0].parts[0].text -and $overflowHistory[1].parts[0].inline_data.data -eq 'current-image') "overflow trimming preserves the current turn image"
+
+$savedSpillFunction = (Get-Item Function:\Save-GemmaToolOutputSpill).ScriptBlock
+$attachmentHistory = New-Object System.Collections.ArrayList
+[void]$attachmentHistory.Add(@{ role = 'user'; parts = @(@{ text = "Please explain this file`n`n[File content of sample.ps1]:`nfile-only-body" }) })
+try {
+    $script:GemmaLastSpilledText = $null
+    Set-Item Function:\Save-GemmaToolOutputSpill -Value {
+        param([string]$Text, [string]$ToolName = 'tool')
+        $script:GemmaLastSpilledText = $Text
+        return @{ Spilled = $true; Text = '[file body spilled]'; Path = 'mock' }
+    }
+    [void](Offload-GemmaCompletedTextAttachments -History $attachmentHistory)
+    $offloadedAttachmentText = [string]$attachmentHistory[0].parts[0].text
+    Assert-True ($script:GemmaLastSpilledText -eq 'file-only-body' -and $offloadedAttachmentText.StartsWith("Please explain this file`n`n[File content of sample.ps1]:") -and $offloadedAttachmentText.EndsWith('[file body spilled]')) "attachment offload preserves the user's prompt and spills only file content"
+} finally {
+    Set-Item Function:\Save-GemmaToolOutputSpill -Value $savedSpillFunction
+    Remove-Variable GemmaLastSpilledText -Scope Script -ErrorAction SilentlyContinue
+}
+
 # Extract Assert-GemmaPayloadShape from gemma.ps1 via the AST so the test
 # exercises the exact shipped source text.
 $tokens = $null; $errors = $null

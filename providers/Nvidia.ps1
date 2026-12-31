@@ -117,15 +117,23 @@ function Start-GemmaModelsDevRefresh {
     # slice, and overwrite the tiny cache. Best effort: failures are ignored and
     # the existing cache stays in use. Never blocks the current run.
     try {
-        $cachePathLiteral = [char]39 + $CachePath + [char]39
-        $body = @(
-            "$ErrorActionPreference = 'SilentlyContinue'",
-            "$cachePath = $cachePathLiteral",
-            "try { $catalog = Invoke-RestMethod -Uri 'https://models.dev/api.json' -TimeoutSec 30; if ($null -ne $catalog) { $provider = $catalog.PSObject.Properties['nvidia']; if ($null -ne $provider) { $provider.Value | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $cachePath -Encoding UTF8 } } } catch {}"
-        ) -join [Environment]::NewLine
-        $tempScript = Join-Path ([Path]::GetTempPath()) ('gemma-modelsdev-refresh-' + [Guid]::NewGuid().ToString('N') + '.ps1')
-        $body | Set-Content -LiteralPath $tempScript -Encoding UTF8
-        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', $tempScript) -WindowStyle Hidden
+        $cachePathBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($CachePath)))
+        $body = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$cachePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CACHE_PATH__'))
+try {
+    $catalog = Invoke-RestMethod -Uri 'https://models.dev/api.json' -TimeoutSec 30 -ErrorAction Stop
+    if ($null -ne $catalog) {
+        $provider = $catalog.PSObject.Properties['nvidia']
+        if ($null -ne $provider) {
+            $provider.Value | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $cachePath -Encoding UTF8
+        }
+    }
+} catch {}
+'@
+        $body = $body.Replace('__CACHE_PATH__', $cachePathBase64)
+        $encodedBody = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encodedBody) -WindowStyle Hidden
     } catch {}
 }
 

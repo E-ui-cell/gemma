@@ -37,8 +37,8 @@ function New-GemmaRandomString {
 }
 
 function Save-AntigravityToken {
-    param([hashtable]$TokenData)
-    $path = Get-AntigravityTokenPath
+    param([hashtable]$TokenData, [string]$Path = '')
+    $path = if ([string]::IsNullOrWhiteSpace($Path)) { Get-AntigravityTokenPath } else { [System.IO.Path]::GetFullPath($Path) }
     $directory = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
     $json = $TokenData | ConvertTo-Json -Depth 8
@@ -138,7 +138,8 @@ function Invoke-AntigravityLogin {
 }
 
 function Get-AntigravityAccessToken {
-    $path = Get-AntigravityTokenPath
+    param([string]$Path = '')
+    $path = if ([string]::IsNullOrWhiteSpace($Path)) { Get-AntigravityTokenPath } else { [System.IO.Path]::GetFullPath($Path) }
     if (-not (Test-Path -LiteralPath $path)) { throw "Not signed in to Google Antigravity. Run .auth login. Token path: $path" }
     $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -eq $data.token) { throw 'Antigravity token file has an invalid format.' }
@@ -155,7 +156,7 @@ function Get-AntigravityAccessToken {
     if ($refreshed.refresh_token) { $token.refresh_token = [string]$refreshed.refresh_token }
     if ($refreshed.token_type) { $token.token_type = [string]$refreshed.token_type }
     $token.expiry = [DateTimeOffset]::UtcNow.AddSeconds([int]$refreshed.expires_in).ToString('o')
-    Save-AntigravityToken -TokenData @{ auth_method = 'consumer'; token = $token }
+    Save-AntigravityToken -TokenData @{ auth_method = 'consumer'; token = $token } -Path $path
     return [string]$token.access_token
 }
 
@@ -355,13 +356,17 @@ function Invoke-GemmaSearchCommand {
 }
 
 function Invoke-GemmaAntigravityRequest {
-    param([System.Collections.IDictionary]$Payload, [string]$Model = $script:MODEL)
+    param(
+        [System.Collections.IDictionary]$Payload,
+        [string]$Model = $script:MODEL,
+        [string]$RequestType = 'agent'
+    )
     $token = Get-AntigravityAccessToken
     $project = Get-AntigravityProject
     $Payload.systemInstruction.role = 'user'
     if ($Payload.Contains('safetySettings')) { [void]$Payload.Remove('safetySettings') }
     $requestId = 'agent-' + [guid]::NewGuid().ToString('N')
-    $envelope = @{ project = $project; requestId = $requestId; request = $Payload; model = $Model; userAgent = 'antigravity'; requestType = 'agent' }
+    $envelope = @{ project = $project; requestId = $requestId; request = $Payload; model = $Model; userAgent = 'antigravity'; requestType = $RequestType }
     return Invoke-AntigravityPost -Method 'generateContent' -Body $envelope -AccessToken $token
 }
 

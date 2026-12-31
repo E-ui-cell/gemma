@@ -316,10 +316,11 @@ function Remove-GemmaConsumedImages {
     # inline image attached earlier in that turn. Replace those image parts with
     # lightweight text stubs in $Contents so their base64 is never re-sent on
     # later turns. This is the primary defense against screenshot token burn.
-    param([Parameter(Mandatory = $true)][object]$History, [int]$FromIndex = 0)
+    param([Parameter(Mandatory = $true)][object]$History, [int]$FromIndex = 0, [int]$ToIndex = [int]::MaxValue)
     $dropped = 0
     $droppedBytes = 0
-    for ($i = $FromIndex; $i -lt @($History).Count; $i++) {
+    $endIndex = [Math]::Min(@($History).Count, $ToIndex)
+    for ($i = $FromIndex; $i -lt $endIndex; $i++) {
         $turn = @($History)[$i]
         if ($null -eq $turn -or $null -eq $turn.parts) { continue }
         $parts = @($turn.parts)
@@ -354,9 +355,14 @@ function Offload-GemmaCompletedTextAttachments {
         foreach ($part in @($turn.parts)) {
             if ($null -eq $part -or [string]::IsNullOrWhiteSpace([string]$part.text)) { continue }
             $text = [string]$part.text
-            if ($text -notmatch '\[File content of [^\]]+\]:') { continue }
-            $spill = Save-GemmaToolOutputSpill -Text $text -ToolName 'attached-text'
-            if ($spill.Spilled) { $part.text = [string]$spill.Text }
+            $marker = [regex]::Match($text, '\[File content of [^\]]+\]:\r?\n')
+            if (-not $marker.Success) { continue }
+            $bodyStart = $marker.Index + $marker.Length
+            $fileContent = $text.Substring($bodyStart)
+            $spill = Save-GemmaToolOutputSpill -Text $fileContent -ToolName 'attached-text'
+            if ($spill.Spilled) {
+                $part.text = $text.Substring(0, $bodyStart) + [string]$spill.Text
+            }
         }
     }
 }
@@ -516,9 +522,10 @@ function Get-GemmaContextTokenLimit {
 
 function Get-GemmaTurnEstimatedTokens {
     param($Turn)
-    # Cheap estimate: ~4 characters per token. No tokenizer dependency; the
-    # value only drives when trimming kicks in.
+    # Text uses ~4 characters per token. Image costs are model-dependent, so
+    # use a fixed conservative allowance instead of counting base64 characters.
     $chars = 0
+    $imageTokens = 0
     if ($null -eq $Turn -or $null -eq $Turn.parts) { return 0 }
     foreach ($part in @($Turn.parts)) {
         if ($null -eq $part) { continue }
@@ -531,15 +538,12 @@ function Get-GemmaTurnEstimatedTokens {
             $chars += ([string]$part.functionResponse.name).Length
             try { $chars += ([string]($part.functionResponse.response | ConvertTo-Json -Depth 20 -Compress)).Length } catch { $chars += 64 }
         }
-        if ($null -ne $part.inline_data) { $chars += (Get-GemmaMediaBase64Length -InlineData $part.inline_data) }
+        if ($null -ne $part.inline_data) { $imageTokens += 2048 }
         elseif ($null -ne $part.inlineData) {
-            $b64len = 0
-            try { $b64len = ([string]$part.inlineData.data).Length } catch { $b64len = 4096 }
-            if ($b64len -le 0) { $b64len = 4096 }
-            $chars += $b64len
+            $imageTokens += 2048
         }
     }
-    return [int]($chars / 4.0)
+    return ([int]($chars / 4.0) + $imageTokens)
 }
 
 function Get-GemmaHistoryEstimatedTokens {
