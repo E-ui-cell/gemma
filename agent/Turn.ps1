@@ -165,7 +165,7 @@
                 # Never append a second user turn right after a functionResponse;
                 # the transcript would become role-invalid.
             } else {
-                $requestContents = @(@($requestContents) + @(pscustomobject@{ role = 'user'; parts = @(@{ text = $lastStepPrompt }) }))
+                $requestContents = @(@($requestContents) + @([pscustomobject]@{ role = 'user'; parts = @(@{ text = $lastStepPrompt }) }))
             }
         } else {
             $lastStepNoTools = $false
@@ -3207,7 +3207,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 $contextOverflowRetriesUsed++
 
-                $imgDropped = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
+                $imgDropped = Remove-GemmaConsumedImages -History $Contents -FromIndex 0 -ToIndex $turnStartCount
 
                 $dropped = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
 
@@ -3337,7 +3337,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                         if ($failureStatus -eq 400 -and $failureBody -match '(?i)(token|context).{0,80}(exceed|limit|length|overflow)|too many tokens|too large|exceeds the maximum|request too large') {
 
-                            $imgDropped2 = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
+                            $imgDropped2 = Remove-GemmaConsumedImages -History $Contents -FromIndex 0 -ToIndex $turnStartCount
 
                             $dropped2 = Limit-GemmaHistory -History $Contents -LimitTokens 4096 -Force
 
@@ -3503,7 +3503,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                         if ($fallbackStatus -eq 400 -and $fallbackBody -match '(?i)(token|context).{0,80}(exceed|limit|length|overflow)|too many tokens|too large') {
 
-                            $healImg = Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount
+                            $healImg = Remove-GemmaConsumedImages -History $Contents -FromIndex 0 -ToIndex $turnStartCount
 
                             $healPrune = Invoke-GemmaHistoryCompaction -History $Contents
 

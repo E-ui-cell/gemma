@@ -705,12 +705,19 @@ function Invoke-GemmaPermissionCommand {
 function Invoke-GemmaPowerShellTool {
     param(
         [string]$Command,
+        [switch]$Elevated,
         [switch]$Background
     )
 
     if ([string]::IsNullOrWhiteSpace($Command)) { throw 'run_powershell requires a command.' }
 
-    Write-GemmaCommandTrace -Command $Command -Kind $(if ($Background) { 'background' } else { 'run' })
+    Write-GemmaCommandTrace -Command $Command -Kind $(if ($Background) { 'background' } elseif ($Elevated) { 'elevated' } else { 'run' })
+    if ($Elevated) {
+        $elevatedAuthorization = Resolve-GemmaShellAuthorization -ToolName 'run_powershell' -Command $Command -Elevated $true
+        if (-not $elevatedAuthorization.approved) { return $elevatedAuthorization }
+        return Invoke-GemmaElevatedPowerShellTool -Command $Command
+    }
+
     if ($Background -and ([string]$script:ActiveAgent -eq 'plan' -or [bool]$script:GemmaAgentReadOnly)) {
         Write-Host '    declined: plan agent is read-only; background commands are disabled.' -ForegroundColor DarkYellow
         return @{ approved = $false; output = 'Plan agent is read-only; background commands are disabled.' }
@@ -1211,8 +1218,12 @@ function Resolve-GemmaShellAuthorization {
     if ($agentPermission -eq 'deny') {
         return @{ approved = $false; cancelled = $false; output = "Active agent permission denies $ToolName for this command." }
     }
-    $remembered = ($null -ne $script:ApprovedCommandPatterns -and $script:ApprovedCommandPatterns.ContainsKey($Command))
-    if (-not $Elevated -and $script:ExecutionPermission -eq 'ask' -and -not $isReadOnly -and -not $remembered -and $agentPermission -ne 'allow') {
+    if ($Elevated -and [bool]$script:GemmaNoInteractivePrompts) {
+        return @{ approved = $false; cancelled = $false; deferred = $true; output = "DEFERRED (non-interactive/subagent): elevated $ToolName requires interactive UAC approval and was not run." }
+    }
+    $permissionKey = if ($Elevated) { 'elevated:' + $Command } else { $Command }
+    $remembered = ($null -ne $script:ApprovedCommandPatterns -and $script:ApprovedCommandPatterns.ContainsKey($permissionKey))
+    if ($script:ExecutionPermission -eq 'ask' -and (-not $isReadOnly -or $Elevated) -and -not $remembered -and ($agentPermission -ne 'allow' -or $Elevated)) {
         if ([bool]$script:GemmaNoInteractivePrompts) {
             return @{ approved = $false; cancelled = $false; deferred = $true; output = "DEFERRED (non-interactive/subagent): mutating command requires approval and was not run: $Command" }
         }
@@ -1225,7 +1236,7 @@ function Resolve-GemmaShellAuthorization {
         }
         if ($decision.ContainsKey('remember') -and $decision['remember']) {
             if ($null -eq $script:ApprovedCommandPatterns) { $script:ApprovedCommandPatterns = @{} }
-            $script:ApprovedCommandPatterns[$Command] = $true
+            $script:ApprovedCommandPatterns[$permissionKey] = $true
         }
     }
     return @{ approved = $true; is_read_only = $isReadOnly }

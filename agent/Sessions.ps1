@@ -5,8 +5,6 @@
 
 if ($null -eq $script:GemmaSessions) { $script:GemmaSessions = @{} }
 if ($null -eq $script:GemmaSessionOrder) { $script:GemmaSessionOrder = New-Object 'System.Collections.Generic.List[string]' }
-if (-not $script:ActiveSessionName) { $script:ActiveSessionName = 'main' }
-
 function New-GemmaSessionRecord {
     param([string]$Name = 'main', [System.Collections.ArrayList]$ContentsRef = $null)
     return @{
@@ -63,6 +61,24 @@ function Get-GemmaSessionFilePath {
     }
     return Join-Path (Get-GemmaSessionDirectory) ($safeName + '.json')
 }
+
+function Get-GemmaInitialSessionName {
+    $name = 'main'
+    if ([IO.File]::Exists((Get-GemmaSessionFilePath -Name $name))) {
+        $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $randomSuffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $baseName = 'session-{0}-{1}' -f $timestamp, $randomSuffix
+        $name = $baseName
+        $suffix = 1
+        while ([IO.File]::Exists((Get-GemmaSessionFilePath -Name $name))) {
+            $name = '{0}-{1}' -f $baseName, $suffix
+            $suffix++
+        }
+    }
+    return $name
+}
+
+if (-not $script:ActiveSessionName) { $script:ActiveSessionName = Get-GemmaInitialSessionName }
 
 function ConvertTo-GemmaPersistableValue {
     param([AllowNull()][object]$Value)
@@ -228,8 +244,10 @@ function Resume-GemmaSessionFromDisk {
         $normalizedTurn = ConvertTo-GemmaNormalizedTurn -InputObject $turn
         if ($null -ne $normalizedTurn) { [void]$contents.Add($normalizedTurn) }
     }
-    try { [void](Save-GemmaSessionToDisk) } catch {
-        Write-Host ("[Could not save current session before resume: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+    if ($null -ne $script:Contents -and @($script:Contents).Count -gt 0) {
+        try { [void](Save-GemmaSessionToDisk) } catch {
+            Write-Host ("[Could not save current session before resume: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+        }
     }
     $record = New-GemmaSessionRecord -Name $Name -ContentsRef $contents
     foreach ($field in @('Provider', 'Model', 'Agent', 'Effort', 'Permission', 'ChatMode')) {
