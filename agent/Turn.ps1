@@ -144,11 +144,9 @@
 
         $providerLabel = if ($script:Provider -eq 'antigravity') { 'Antigravity' } elseif ($usingOpenAI) { 'OpenAI' } elseif ($usingNvidia) { 'NVIDIA NIM' } else { 'Gemini API' }
 
-        # Request-only projection: older tool outputs are truncated so long
-        # tool loops cannot eat the context window (Cline TOOL_RESULT_CHAR_LIMIT
-        # pattern). $Contents itself keeps full fidelity.
-
-        $requestContents = @(ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($Contents))
+        # Provider builders share one request-time projection for tool/search
+        # output and media. $Contents remains the full-fidelity session history.
+        $requestContents = @($Contents)
 
         # opencode parity: on the last allowed step append the last-step
         # message to the REQUEST transcript only (llm.ts Message.assistant);
@@ -4263,9 +4261,9 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
             [void]$Contents.Add($modelTurn)
 
             # The model has now seen and answered about every image in this turn.
-
-            # Drop the inline bytes from history so later turns stay cheap.
-
+            # Drop consumed images and spill large text attachments so later
+            # requests and autosaved sessions keep only a retrievable preview.
+            [void](Offload-GemmaCompletedTextAttachments -History $Contents -FromIndex $turnStartCount)
             [void](Remove-GemmaConsumedImages -History $Contents -FromIndex $turnStartCount)
 
             if ($script:OneShot) { $script:OneShotCompleted = $true }

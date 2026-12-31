@@ -1294,7 +1294,7 @@ function Read-GemLineConsole {
             }
             if ($b -match '^\.[^\s]*$') {
                 $found = @($script:GemCommands | Where-Object { $_.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) })
-                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession')
+                $argumentCommands = @('.model','.sysprompt','.skill','.kill','.verbose','.oneshot','.streaming','.grounding','.auth','.effort','.exportsession','.loadsession','.resume')
                 foreach ($item in $found) {
                     $completion = [string]$item
                     if ($argumentCommands -contains $completion) { $completion += ' ' }
@@ -1349,6 +1349,15 @@ function Read-GemLineConsole {
                     if ($typedPath.StartsWith('"') -or $typedPath.StartsWith("'")) { $path = $typedPath[0] + $path + $typedPath[0] }
                     $candidateBuffers += ($head + $path)
                     $candidateLabels += $(if ($item.PSIsContainer) { $item.Name + '\' } else { $item.Name })
+                }
+            }
+            elseif ($b -match '^\.resume\s+(.*)$') {
+                $prefix = [string]$matches[1]
+                foreach ($session in @(Get-GemmaSavedSessions)) {
+                    if ([string]$session.Name -like ($prefix + '*')) {
+                        $candidateBuffers += ('.resume ' + [string]$session.Name)
+                        $candidateLabels += [string]$session.Name
+                    }
                 }
             }
             elseif ($b -match '^\.diff\s+(.*)$') {

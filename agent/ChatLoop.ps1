@@ -1,3 +1,56 @@
+function Get-GemmaShotPromptText {
+    param([string]$RawInput)
+    $promptText = ''
+    $match = [regex]::Match([string]$RawInput, '^(?:\.|/)shot(?:\s+(.*))?$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($match.Success -and $match.Groups[1].Success) {
+        $promptText = $match.Groups[1].Value.Trim()
+        if ($promptText.StartsWith('-', [StringComparison]::Ordinal)) {
+            $promptText = $promptText.Substring(1).Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($promptText)) { return 'Analyze this screenshot.' }
+    return $promptText
+}
+
+function Invoke-GemmaClipboardShot {
+    param([string]$RawInput)
+    $apartment = ''
+    try { $apartment = [string][Threading.Thread]::CurrentThread.GetApartmentState() } catch {}
+    if ($apartment -ne 'STA') {
+        Write-Host "`n[Clipboard image capture requires an STA PowerShell host (current apartment: $apartment). Launch with powershell.exe -STA.]" -ForegroundColor Yellow
+        return $null
+    }
+
+    $clipImage = $null
+    $memoryStream = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $clipImage = [System.Windows.Forms.Clipboard]::GetImage()
+        if ($null -eq $clipImage) {
+            Write-Host "`n[No image found on clipboard]" -ForegroundColor Red
+            return $null
+        }
+        $memoryStream = New-Object System.IO.MemoryStream
+        $clipImage.Save($memoryStream, [System.Drawing.Imaging.ImageFormat]::Png)
+        $fileBytes = $memoryStream.ToArray()
+        $promptText = Get-GemmaShotPromptText -RawInput $RawInput
+        Write-Host "`n[Captured screenshot from clipboard: $($fileBytes.Length) bytes]" -ForegroundColor DarkYellow
+        return @{
+            Parts = @(
+                @{ inline_data = @{ mime_type = 'image/png'; data = [Convert]::ToBase64String($fileBytes) } },
+                @{ text = $promptText }
+            )
+        }
+    } catch {
+        Write-Host "`n[Error: Could not capture clipboard image -> $($_.Exception.Message)]" -ForegroundColor Red
+        return $null
+    } finally {
+        if ($null -ne $memoryStream) { try { $memoryStream.Dispose() } catch {} }
+        if ($null -ne $clipImage) { try { $clipImage.Dispose() } catch {} }
+    }
+}
+
 function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
@@ -58,6 +111,7 @@ while ($true) {
                 'models'      = '.model'
                 'permissions' = '.ask'
                 'mode'        = '.ask'
+                'resume'      = '.resume'
             }
             if ($slashAliases.ContainsKey($slashName)) {
                 $trimmedInput = [string]$slashAliases[$slashName] + $slashRest
@@ -92,6 +146,11 @@ while ($true) {
 
     if ($trimmedInput -eq "clear" -or $trimmedInput -eq ".clear") {
         $Contents.Clear()
+        if (-not $script:NoSession) {
+            try { [void](Save-GemmaSessionToDisk) } catch {
+                Write-Host ("[Could not save session: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+            }
+        }
         Show-GemmaHome
         continue
     }
@@ -115,9 +174,25 @@ while ($true) {
             Write-Host $result.Message -ForegroundColor Green
             Write-Host ""
             Write-Host $result.Summary -ForegroundColor DarkGray
+            if (-not $script:NoSession) {
+                try { [void](Save-GemmaSessionToDisk) } catch {
+                    Write-Host ("[Could not save compacted session: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+                }
+            }
         } else {
             Write-Host $result.Message -ForegroundColor Yellow
         }
+        continue
+    }
+
+    if ($trimmedInput -ieq '.resume' -or $trimmedInput.StartsWith('.resume ', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($script:NoSession) {
+            Write-Host '[Session resuming is disabled while .oneshot is ON.]' -ForegroundColor Yellow
+            continue
+        }
+        $resumeArgument = if ($trimmedInput.Length -gt '.resume'.Length) { $trimmedInput.Substring('.resume'.Length).Trim() } else { '' }
+        Invoke-GemmaResumeCommand -Argument $resumeArgument
+        $Contents = $script:Contents
         continue
     }
 
@@ -349,16 +424,13 @@ while ($true) {
             Write-Host "`n[Error: Invalid session path (traversal or outside the working directory is rejected): $sessionName]" -ForegroundColor Red
             continue
         }
-        $sessionData = @{
-            SessionName = "Mira"
-            ExportedAt  = (Get-Date).ToString('o')
-            Provider    = [string]$script:Provider
-            Model       = [string]$script:MODEL
-            Agent       = [string]$script:ActiveAgentName
-            Contents    = $Contents
+        try {
+            $sessionData = New-GemmaPersistedSessionData -Name $sessionName -Contents $Contents
+            Write-GemmaSessionDataFile -Path $fileName -SessionData $sessionData
+            Write-Host "`n[Session saved to $fileName]" -ForegroundColor Green
+        } catch {
+            Write-Host ("[Could not export session: {0}]" -f $_.Exception.Message) -ForegroundColor Red
         }
-        $sessionData | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fileName -Encoding UTF8
-        Write-Host "`n[Session saved to $fileName]" -ForegroundColor Green
         continue
     }
 
@@ -390,6 +462,9 @@ while ($true) {
             }
             if ($loadedData.Agent -and (Get-Command Set-GemmaActiveAgent -ErrorAction SilentlyContinue)) {
                 try { [void](Set-GemmaActiveAgent -Name ([string]$loadedData.Agent) -Quiet) } catch {}
+            }
+            try { [void](Save-GemmaSessionToDisk) } catch {
+                Write-Host ("[Could not autosave loaded session: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
             }
             Write-Host "`n[Session loaded from $fileName]" -ForegroundColor Green
             if (Get-Command Show-GemmaSessionTranscript -ErrorAction SilentlyContinue) {
@@ -555,26 +630,10 @@ while ($true) {
     # ==========================================================================
     # SCREENSHOT FROM CLIPBOARD (.shot)
     # ==========================================================================
-    elseif ($trimmedInput -eq ".shot" -or $trimmedInput.StartsWith(".shot ")) {
-        Add-Type -AssemblyName System.Windows.Forms
-        $clipImage = [System.Windows.Forms.Clipboard]::GetImage()
-        if ($null -eq $clipImage) {
-            Write-Host "`n[No image found on clipboard]" -ForegroundColor Red
-            continue
-        }
-        $promptText = "Analyze this screenshot."
-        if ($trimmedInput.Length -gt 5) { $promptText = $trimmedInput.Substring(5).Trim() }
-        $ms = New-Object System.IO.MemoryStream
-        $clipImage.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-        $fileBytes = $ms.ToArray()
-        $ms.Dispose()
-        $clipImage.Dispose()
-        $base64 = [Convert]::ToBase64String($fileBytes)
-        Write-Host "`n[Captured screenshot from clipboard: $($fileBytes.Length) bytes]" -ForegroundColor DarkYellow
-        $userParts = @(
-            @{ inline_data = @{ mime_type = "image/png"; data = $base64 } },
-            @{ text = $promptText }
-        )
+    elseif ($trimmedInput -match '^(?i)\.shot(?:\s|$)') {
+        $shot = Invoke-GemmaClipboardShot -RawInput $trimmedInput
+        if ($null -eq $shot) { continue }
+        $userParts = @($shot.Parts)
     }
     # ==========================================================================
     # STANDARD CHAT INPUT
@@ -595,6 +654,9 @@ while ($true) {
             if (-not $script:NoSession) {
                 [void]$Contents.Add(@{ role = 'user'; parts = @(@{ text = $rawInput }) })
                 [void]$Contents.Add(@{ role = 'model'; parts = @(@{ text = $directResultText }) })
+                try { [void](Save-GemmaSessionToDisk) } catch {
+                    Write-Host ("[Could not autosave session: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+                }
             }
             $script:LastAssistantReply = $directResultText
             if ($script:OneShot) { $script:OneShotCompleted = $true }
@@ -621,6 +683,11 @@ while ($true) {
     finally {
         # Keep this turn, including tool rounds, only until its response completes.
         if ($script:NoSession) { $Contents.Clear() }
+        else {
+            try { [void](Save-GemmaSessionToDisk) } catch {
+                Write-Host ("[Could not autosave session: {0}]" -f $_.Exception.Message) -ForegroundColor Yellow
+            }
+        }
     }
 
     }

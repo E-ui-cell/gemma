@@ -70,7 +70,7 @@ foreach ($rel in $moduleOrder) {
 Assert-True ($loadErrors.Count -eq 0) ("all {0} modules load" -f $moduleOrder.Count) ($loadErrors -join ' | ')
 # Assert-GemmaPayloadShape is defined in gemma.ps1 itself and is extracted via
 # the AST below, so it is not expected from the module load.
-foreach ($fn in @('Normalize-GemPasteText', 'Start-GemCommandWarmup', 'Get-GemmaModelCompletionCandidates', 'Get-GemmaProviderCompletionModels', 'Save-GemmaModelCompletionCacheToDisk', 'Load-GemmaModelCompletionCacheFromDisk')) {
+foreach ($fn in @('Normalize-GemPasteText', 'Get-GemmaShotPromptText', 'Invoke-GemmaClipboardShot', 'Offload-GemmaCompletedTextAttachments', 'New-GemmaPersistedSessionData', 'ConvertTo-GemmaPersistableValue', 'Write-GemmaSessionDataFile', 'Get-GemmaSavedSessions', 'Start-GemCommandWarmup', 'Get-GemmaModelCompletionCandidates', 'Get-GemmaProviderCompletionModels', 'Save-GemmaModelCompletionCacheToDisk', 'Load-GemmaModelCompletionCacheFromDisk')) {
     Assert-True ($null -ne (Get-Command $fn -ErrorAction SilentlyContinue)) ("function present: {0}" -f $fn)
 }
 
@@ -154,9 +154,80 @@ $nonAscii = Normalize-GemPasteText -Text "héllo wörld — 你好"
 Assert-True ($nonAscii -eq "héllo wörld — 你好") "unicode text passes through untouched"
 
 # ---------------------------------------------------------------------------
-# T5 - background command warm-up feeds Get-GemCommands.
+# T5 - /shot carries its instruction and captures the image in memory.
 # ---------------------------------------------------------------------------
-Write-Host "[T5] Command warm-up" -ForegroundColor Cyan
+Write-Host "[T5] Clipboard screenshot command" -ForegroundColor Cyan
+Assert-True ((Get-GemmaShotPromptText -RawInput '/shot - look at this') -eq 'look at this') "slash /shot strips the optional prompt separator"
+Assert-True ((Get-GemmaShotPromptText -RawInput '.shot inspect the details') -eq 'inspect the details') "dot .shot keeps the supplied instruction"
+Assert-True ((Get-GemmaShotPromptText -RawInput '/shot') -eq 'Analyze this screenshot.') "shot without an instruction uses the default prompt"
+$shotSource = (Get-Command Invoke-GemmaClipboardShot).Definition
+Assert-True ($shotSource.Contains('System.IO.MemoryStream')) "screenshot encoding uses an in-memory stream"
+Assert-True ($shotSource -notmatch '(?i)(WriteAllBytes|Set-Content|Out-File|FileStream)') "screenshot helper does not write image data to disk"
+$entrySource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'gemma.ps1') -Raw
+Assert-True ($entrySource -match "'\.shot'") "slash-command registry includes /shot"
+
+# ---------------------------------------------------------------------------
+# T6 - autosaved sessions omit volatile reasoning/media and can be listed.
+# ---------------------------------------------------------------------------
+Write-Host "[T6] Session persistence" -ForegroundColor Cyan
+$sessionTestRoot = Join-Path ([IO.Path]::GetTempPath()) ('gemma-session-test-' + [guid]::NewGuid().ToString('N'))
+$oldSessionDirectoryOverride = $script:GemmaSessionDirectoryOverride
+try {
+    $script:GemmaSessionDirectoryOverride = $sessionTestRoot
+    $sessionContents = @(
+        @{ role = 'user'; parts = @(@{ text = 'Review this'; inline_data = @{ mime_type = 'image/png'; data = 'QUJDREVGR0g=' } }) },
+        @{ role = 'model'; openaiOutputItems = @(@{ type = 'reasoning'; encrypted_content = 'large-reasoning-payload' }); parts = @(@{ text = 'Done'; thoughtSignature = 'volatile-signature'; thought_signature = 'also-volatile' }) }
+    )
+    $sessionData = New-GemmaPersistedSessionData -Name 'test-session' -Contents $sessionContents -Provider 'openai' -Model 'gpt-6-luna'
+    Assert-True ($sessionData.Contents.Count -eq 2) "session snapshot keeps the flat conversation turn sequence"
+    $sessionPath = Get-GemmaSessionFilePath -Name 'test-session'
+    Write-GemmaSessionDataFile -Path $sessionPath -SessionData $sessionData
+    $savedJson = Get-Content -LiteralPath $sessionPath -Raw -Encoding UTF8
+    Assert-True ($savedJson -notmatch 'volatile-signature|large-reasoning-payload|QUJDREVGR0g=') "saved session excludes thought signatures, native reasoning items, and image bytes"
+    Assert-True ($savedJson -match 'Media bytes are not stored in the session snapshot') "saved image is replaced with a readable placeholder"
+    $savedData = $savedJson | ConvertFrom-Json
+    Assert-True (@($savedData.Contents).Count -eq 2) "saved JSON round-trips the expected conversation turns"
+    $savedSessions = @(Get-GemmaSavedSessions)
+    Assert-True ($savedSessions.Count -eq 1 -and $savedSessions[0].Name -eq 'test-session') "saved sessions can be listed for /resume"
+    $rejectedTraversal = $false
+    try { [void](Get-GemmaSessionFilePath -Name '../outside') } catch { $rejectedTraversal = $true }
+    Assert-True $rejectedTraversal "saved-session names reject path traversal"
+} finally {
+    $script:GemmaSessionDirectoryOverride = $oldSessionDirectoryOverride
+    if (Test-Path -LiteralPath $sessionTestRoot) { Remove-Item -LiteralPath $sessionTestRoot -Recurse -Force }
+}
+
+# ---------------------------------------------------------------------------
+# T7 - shared request projection bounds tool output without mutating history.
+# ---------------------------------------------------------------------------
+Write-Host "[T7] Shared payload projection" -ForegroundColor Cyan
+$oldKeepCount = $MIRA_TOOL_OUTPUT_KEEP_COUNT
+$oldKeepChars = $MIRA_TOOL_OUTPUT_KEEP_CHARS
+try {
+    $MIRA_TOOL_OUTPUT_KEEP_COUNT = 1
+    $MIRA_TOOL_OUTPUT_KEEP_CHARS = 200
+    $payloadHistory = @(
+        @{ role = 'model'; parts = @(@{ functionCall = @{ id = 'call-1'; name = 'read_file'; args = @{} } }) },
+        @{ role = 'user'; parts = @(@{ functionResponse = @{ id = 'call-1'; name = 'read_file'; response = @{ output = ('x' * 300) } } }) },
+        @{ role = 'model'; parts = @(@{ functionCall = @{ id = 'call-2'; name = 'read_file'; args = @{} } }) },
+        @{ role = 'user'; parts = @(@{ functionResponse = @{ id = 'call-2'; name = 'read_file'; response = @{ output = ('y' * 300) } } }) }
+    )
+    $requestHistory = @(ConvertTo-GemmaRequestContents -ContentsObject $payloadHistory)
+    $oldOutput = [string]$requestHistory[1].parts[0].functionResponse.response.output
+    $newOutput = [string]$requestHistory[3].parts[0].functionResponse.response.output
+    Assert-True ($oldOutput -match 'older tool output truncated') "shared projection bounds older tool output"
+    Assert-True ($newOutput.Length -eq 300) "shared projection preserves newest tool output"
+    Assert-True ([string]$payloadHistory[1].parts[0].functionResponse.response.output -eq ('x' * 300)) "shared projection does not mutate live session history"
+    Assert-True ([string]$requestHistory[0].parts[0].functionCall.id -eq 'call-1' -and [string]$requestHistory[1].parts[0].functionResponse.id -eq 'call-1') "tool-call/response pairing remains intact"
+} finally {
+    $MIRA_TOOL_OUTPUT_KEEP_COUNT = $oldKeepCount
+    $MIRA_TOOL_OUTPUT_KEEP_CHARS = $oldKeepChars
+}
+
+# ---------------------------------------------------------------------------
+# T8 - background command warm-up feeds Get-GemCommands.
+# ---------------------------------------------------------------------------
+Write-Host "[T8] Command warm-up" -ForegroundColor Cyan
 $script:GemCommandNameCache = $null
 Start-GemCommandWarmup
 $warmupDeadline = (Get-Date).AddSeconds(20)
@@ -180,9 +251,9 @@ Assert-True ($lazyCommands.Count -gt 0) "lazy enumeration fallback still works w
 $script:GemCommandNameCache = $null
 
 # ---------------------------------------------------------------------------
-# T6 - model completion: stale-while-revalidate never blocks the editor.
+# T9 - model completion: stale-while-revalidate never blocks the editor.
 # ---------------------------------------------------------------------------
-Write-Host "[T6] Model completion latency" -ForegroundColor Cyan
+Write-Host "[T9] Model completion latency" -ForegroundColor Cyan
 $script:GemmaModelCatalogCache = $null
 $script:GemmaModelCatalogCacheAt = [DateTime]::MinValue
 $script:GemmaModelCompletionStaleHintShown = @{}
@@ -242,9 +313,9 @@ try {
 }
 
 # ---------------------------------------------------------------------------
-# T7 - structural assertions: bracketed paste wiring, timeouts, warm-up hook.
+# T10 - structural assertions: bracketed paste wiring, timeouts, warm-up hook.
 # ---------------------------------------------------------------------------
-Write-Host "[T7] Structural wiring" -ForegroundColor Cyan
+Write-Host "[T10] Structural wiring" -ForegroundColor Cyan
 $lineEditorSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'ui/LineEditor.ps1') -Raw
 Assert-True ($lineEditorSource.Contains('Enable-GemBracketedPaste')) "editor enables bracketed paste"
 Assert-True ($lineEditorSource.Contains('Disable-GemBracketedPaste')) "editor disables bracketed paste"
@@ -259,6 +330,7 @@ Assert-True ($lineEditorSource.Contains('$pk.KeyChar -eq [char]9 -and $burst.Len
 
 $chatLoopSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/ChatLoop.ps1') -Raw
 Assert-True ($chatLoopSource.Contains('Start-GemCommandWarmup')) "chat loop kicks off the command warm-up"
+Assert-True ($chatLoopSource.Contains('Invoke-GemmaResumeCommand')) "chat loop handles the standard /resume command"
 
 $antigravitySource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'providers/Antigravity.ps1') -Raw
 Assert-True ($antigravitySource.Contains('[int]$TimeoutSec = 300')) "Antigravity POST has a default timeout"
@@ -272,11 +344,17 @@ Assert-True ($defaultsSource.Contains('$MIRA_MODEL_CACHE_DISK')) "Defaults.ps1 d
 $turnSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Turn.ps1') -Raw
 Assert-True ($turnSource.Contains("-ForegroundColor Yellow")) "guard issues print as warnings, not red spam"
 Assert-True ($turnSource.Contains("PSObject.Properties['Notices']")) "guard notices are surfaced from the turn runner"
+$conversationSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Conversation.ps1') -Raw
+Assert-True ($conversationSource.Contains('$ContentsObject = ConvertTo-GemmaBoundedToolOutputs')) "provider payloads share the bounded tool-output projection"
+Assert-True ($conversationSource.Contains('Offload-GemmaCompletedTextAttachments')) "large text attachments are offloaded after their reply"
+Assert-True ($conversationSource.Contains("Build-GemmaOpenAIResponsesPayload -SystemInstruction `$null -Contents `$contents -NoTools")) "manual compaction uses the Responses API for GPT-6 Luna"
+$sessionSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Sessions.ps1') -Raw
+Assert-True ($sessionSource.Contains('[IO.File]::Replace($tempPath, $Path, $null)')) "session snapshots replace atomically"
 
 # ---------------------------------------------------------------------------
-# T8 - completion layout math stays sane.
+# T11 - completion layout math stays sane.
 # ---------------------------------------------------------------------------
-Write-Host "[T8] Completion layout" -ForegroundColor Cyan
+Write-Host "[T11] Completion layout" -ForegroundColor Cyan
 $layout = Get-GemTuiCompletionLayout -Items @('a','b','c','d','e','f','g','h','i','j','k','l') -PromptRow 5
 Assert-True ($layout.PageSize -ge 1) "layout has a positive page size"
 Assert-True ($layout.Height -eq ($layout.Rows + 3)) "layout height = rows + header/hint/footer"

@@ -229,8 +229,8 @@ function ConvertTo-GemmaNvidiaTools {
 
 function Build-GemmaNvidiaChatPayload {
     param([object]$SystemInstruction,[System.Collections.IList]$Contents, [int]$CurrentTurnStart = 0)
-    # Request-time image bounding: only current-turn images stay inline; older
-    # turns become text stubs in the request copy (Gemini path already does this).
+    # Shared request projection bounds historical tool output and media without
+    # mutating the conversation retained for session resume.
     $Contents = @(ConvertTo-GemmaRequestContents -ContentsObject @($Contents) -CurrentTurnStart $CurrentTurnStart)
 
     $payload = [ordered]@{

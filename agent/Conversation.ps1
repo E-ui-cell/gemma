@@ -205,7 +205,7 @@ function Build-GeminiPayload {
         }
     )
 
-    # Request-time image bounding: only current-turn images are sent inline.
+    # Apply the shared tool-output and media projection before serialization.
     $geminiContents = @(ConvertTo-GemmaRequestContents -ContentsObject $geminiContents -CurrentTurnStart $CurrentTurnStart)
 
     $payload = [ordered]@{
@@ -346,13 +346,28 @@ function Remove-GemmaConsumedImages {
     return $dropped
 }
 
+function Offload-GemmaCompletedTextAttachments {
+    param([Parameter(Mandatory = $true)][object]$History, [int]$FromIndex = 0)
+    for ($turnIndex = $FromIndex; $turnIndex -lt @($History).Count; $turnIndex++) {
+        $turn = @($History)[$turnIndex]
+        if ($null -eq $turn -or [string]$turn.role -ne 'user') { continue }
+        foreach ($part in @($turn.parts)) {
+            if ($null -eq $part -or [string]::IsNullOrWhiteSpace([string]$part.text)) { continue }
+            $text = [string]$part.text
+            if ($text -notmatch '\[File content of [^\]]+\]:') { continue }
+            $spill = Save-GemmaToolOutputSpill -Text $text -ToolName 'attached-text'
+            if ($spill.Spilled) { $part.text = [string]$spill.Text }
+        }
+    }
+}
+
 function ConvertTo-GemmaRequestContents {
-    # Request-time image bounding (opencode boundMedia pattern): only images
-    # attached in the CURRENT turn are sent inline; images from older turns are
-    # replaced by text stubs in the request copy. $Contents keeps full fidelity
-    # for .exportsession; only the payload is trimmed. This prevents a single
-    # screenshot from being re-sent on every subsequent round and turn.
+    # Canonical provider-neutral request projection: bound historical tool and
+    # search output first, then bound images. The shared conversation remains
+    # unchanged so each provider builder emits an economic request without
+    # mutating session history or breaking function-call/response pairing.
     param([object]$ContentsObject, [int]$CurrentTurnStart = 0)
+    $ContentsObject = ConvertTo-GemmaBoundedToolOutputs -ContentsObject @($ContentsObject)
     $imageParts = New-Object System.Collections.Generic.List[object]
     $turnIndex = 0
     foreach ($turn in @($ContentsObject)) {
@@ -671,7 +686,7 @@ function ConvertTo-GemmaBoundedToolOutputs {
                 if ($seen -lt $cutFrom) {
                     $resp = $part.functionResponse.response
                     if ($resp -is [System.Collections.IDictionary]) {
-                        foreach ($key in @('output','result','error','research','chunk')) {
+                        foreach ($key in @('output','result','content','error','research','chunk')) {
                             if ($resp.Contains($key)) {
                                 $val = [string]$resp[$key]
                                 if ($val.Length -gt $keepChars) { $truncate = $true; $longField = $key; break }
@@ -864,6 +879,24 @@ function Invoke-GemmaSimpleCompletion {
     $contents = @(@{ role = "user"; parts = @(@{ text = $Prompt }) })
     $usingOpenAI = ($script:Provider -eq "openai")
     $usingNvidia = ($script:Provider -eq "nvidia")
+    $usingOpenAIResponses = ($usingOpenAI -and [string]$script:MODEL -ieq 'gpt-6-luna')
+    if ($usingOpenAIResponses) {
+        $payload = Build-GemmaOpenAIResponsesPayload -SystemInstruction $null -Contents $contents -NoTools
+        $payload.max_output_tokens = $MaxTokens
+        $json = $payload | ConvertTo-Json -Depth 30
+        $keys = @(Get-GemmaOpenAIApiKeys)
+        if ($keys.Count -eq 0) { throw "No OpenAI API key configured." }
+        $key = [string]$keys[[int]($script:MiraOpenAIApiKeyIndex % $keys.Count)]
+        $response = Invoke-RestMethod -Uri 'https://api.openai.com/v1/responses' -Method Post `
+            -Headers @{ Authorization = "Bearer $key"; "Content-Type" = "application/json" } `
+            -Body $json -TimeoutSec 180 -ErrorAction Stop
+        $normalized = ConvertFrom-GemmaOpenAIResponsesResponse -OpenAIResponse $response
+        return [string]::Join([Environment]::NewLine, @(
+            $normalized.candidates[0].content.parts |
+                Where-Object { $null -ne $_.text } |
+                ForEach-Object { [string]$_.text }
+        ))
+    }
     if ($usingOpenAI) { $payload = Build-GemmaOpenAIChatPayload -SystemInstruction $null -Contents $contents }
     elseif ($usingNvidia) { $payload = Build-GemmaNvidiaChatPayload -SystemInstruction $null -Contents $contents }
     else { $payload = Build-GeminiPayload -SystemInstruction $null -Contents $contents }

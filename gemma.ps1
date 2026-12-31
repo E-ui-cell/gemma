@@ -79,7 +79,7 @@ $script:MiraInputHistory = New-Object 'System.Collections.Generic.List[string]'
 $script:MiraHistoryIndex = -1
 $script:MiraHistoryDraft = ''
 $script:MiraHistoryMax = $MIRA_MAX_HISTORY
-$script:GemCommands = @('.help','.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.shot','.model','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.speak','.stop','.replay','.kill','.agent','.cmdstyle','.settings','.chat','.toolhistory','.thinking','.tab','.bg','.tasks','.expand','.compact','.output','.proxy','.ttsmodel')
+$script:GemCommands = @('.help','.q','.clear','.diff','.file','.text','.save','.exportsession','.loadsession','.resume','.shot','.model','.sysprompt','.effort','.verbose','.oneshot','.streaming','.auth','.grounding','.ask','.autopilot','.skills','.skill','.usage','.speak','.stop','.replay','.kill','.agent','.cmdstyle','.settings','.chat','.toolhistory','.thinking','.tab','.bg','.tasks','.expand','.compact','.output','.proxy','.ttsmodel')
 
 . (Resolve-GemmaModule 'ui\Tui.ps1')
 . (Resolve-GemmaModule 'ui\LineEditor.ps1')
