@@ -178,18 +178,50 @@ function Get-GemmaApiKeysFromEnv {
     return @($result.ToArray())
 }
 
-# Gemini: any GEMINI_API* or GOOGLE_API* variable.
-$script:GeminiApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('GEMINI_API*','GOOGLE_API*')
-$script:GemmaGeminiApiKeyIndex = 0
+function Get-GemmaRoundRobinStatePath {
+    return (Join-Path (Join-Path $HOME '.gemma') 'round-robin.json')
+}
 
-# OpenAI: any OPENAI_* variable that looks like a key (sk-... or api key name).
-$script:OpenAIApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('OPENAI_API*','OPENAI_*KEY*')
-$script:GemmaOpenAIApiKeyIndex = 0
+function Import-GemmaRoundRobinState {
+    $path = Get-GemmaRoundRobinStatePath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop)
+    } catch {
+        Write-Warning ("Could not load API key round-robin state: {0}" -f $_.Exception.Message)
+        return $null
+    }
+}
 
-# NVIDIA: any NVIDIA_API* variable. Add accounts by simply setting a new env var
-# setting a new env var (e.g. NVIDIA_API_KEY3) — discovery picks it up automatically.
-$script:NvidiaApiKeys = Get-GemmaApiKeysFromEnv -Patterns @('NVIDIA_API*')
-$script:GemmaNvidiaApiKeyIndex = 0
+function Get-GemmaConfiguredApiKeys {
+    param([Parameter(Mandatory = $true)][string]$Provider)
+    if ($null -eq $script:GemmaRoundRobinState -or $null -eq $script:GemmaRoundRobinState.providers) { return @() }
+    $providerProperty = $script:GemmaRoundRobinState.providers.PSObject.Properties[$Provider]
+    if ($null -eq $providerProperty -or $null -eq $providerProperty.Value) { return @() }
+
+    $keys = New-Object 'System.Collections.Generic.List[string]'
+    $seen = @{}
+    foreach ($candidate in @($providerProperty.Value)) {
+        $key = ([string]$candidate).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($key) -and -not $seen.ContainsKey($key)) {
+            $seen[$key] = $true
+            [void]$keys.Add($key)
+        }
+    }
+    return @($keys.ToArray())
+}
+
+function Get-GemmaConfiguredApiKeyIndex {
+    param([Parameter(Mandatory = $true)][string]$Provider)
+    if ($null -eq $script:GemmaRoundRobinState -or $null -eq $script:GemmaRoundRobinState.indices) { return 0 }
+    $indexProperty = $script:GemmaRoundRobinState.indices.PSObject.Properties[$Provider]
+    if ($null -eq $indexProperty) { return 0 }
+    $index = 0
+    if ([int]::TryParse([string]$indexProperty.Value, [ref]$index) -and $index -ge 0) { return $index }
+    return 0
+}
+
+$script:GemmaRoundRobinState = Import-GemmaRoundRobinState
 
 # Move to the next configured OpenAI key for these key/account-specific failures.
 # Organization TPM/usage limits are shared across that organization's keys.
@@ -499,13 +531,23 @@ function ConvertTo-GemmaDistinctKeyArray {
     return @($list.ToArray())
 }
 
-$script:GeminiApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:GEMINI_API_KEY, $env:GEMINI_APIJ)
-$script:GemmaGeminiApiKeyIndex = 0
-$script:OpenAIApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:OPENAI_APIJ, $env:OPENAI_API_OLD, $env:OPENAI_API_KEY)
-$script:GemmaOpenAIApiKeyIndex = 0
-$script:GroqApiKeys = ConvertTo-GemmaDistinctKeyArray -Candidates @($env:GROQ_APIJ, $env:GROQ_API_KEY)
-$script:GemmaGroqApiKeyIndex = 0
-$script:GemmaNvidiaApiKeyIndex = 0
+# A non-empty provider list in round-robin.json takes precedence over environment keys.
+# Environment discovery remains the fallback for providers without file-configured keys.
+$configuredKeys = @(Get-GemmaConfiguredApiKeys -Provider 'gemini')
+$script:GeminiApiKeys = if ($configuredKeys.Count -gt 0) { $configuredKeys } else { ConvertTo-GemmaDistinctKeyArray -Candidates @($env:GEMINI_API_KEY, $env:GEMINI_APIJ) }
+$script:GemmaGeminiApiKeyIndex = Get-GemmaConfiguredApiKeyIndex -Provider 'gemini'
+
+$configuredKeys = @(Get-GemmaConfiguredApiKeys -Provider 'openai')
+$script:OpenAIApiKeys = if ($configuredKeys.Count -gt 0) { $configuredKeys } else { ConvertTo-GemmaDistinctKeyArray -Candidates @($env:OPENAI_APIJ, $env:OPENAI_API_OLD, $env:OPENAI_API_KEY) }
+$script:GemmaOpenAIApiKeyIndex = Get-GemmaConfiguredApiKeyIndex -Provider 'openai'
+
+$configuredKeys = @(Get-GemmaConfiguredApiKeys -Provider 'groq')
+$script:GroqApiKeys = if ($configuredKeys.Count -gt 0) { $configuredKeys } else { ConvertTo-GemmaDistinctKeyArray -Candidates @($env:GROQ_APIJ, $env:GROQ_API_KEY) }
+$script:GemmaGroqApiKeyIndex = Get-GemmaConfiguredApiKeyIndex -Provider 'groq'
+
+$configuredKeys = @(Get-GemmaConfiguredApiKeys -Provider 'nvidia')
+$script:NvidiaApiKeys = if ($configuredKeys.Count -gt 0) { $configuredKeys } else { Get-GemmaApiKeysFromEnv -Patterns @('NVIDIA_API*') }
+$script:GemmaNvidiaApiKeyIndex = Get-GemmaConfiguredApiKeyIndex -Provider 'nvidia'
 $script:GroqKeyRotationErrorCodes = @(
     'invalid_api_key'
     'authentication_error'
@@ -583,25 +625,47 @@ $script:GemmaConfig = @{
     NoSession = $false
 }
 
-function Get-GemmaApiKeyRotationStatePath {
-    return (Join-Path (Join-Path $HOME '.gemma') 'key-rotation.json')
-}
-
 function Save-GemmaApiKeyRotationState {
-    $path = Get-GemmaApiKeyRotationStatePath
+    $path = Get-GemmaRoundRobinStatePath
     $temporaryPath = $path + '.tmp'
-    $state = @{
-        openai = [int]$script:GemmaOpenAIApiKeyIndex
-        nvidia = [int]$script:GemmaNvidiaApiKeyIndex
-        gemini = [int]$script:GemmaGeminiApiKeyIndex
-    }
 
     try {
+        $state = $null
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $state = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        }
+        if ($null -eq $state) {
+            $state = [pscustomobject]@{}
+        }
+        if ($null -eq $state.PSObject.Properties['providers']) {
+            $state | Add-Member -MemberType NoteProperty -Name providers -Value ([pscustomobject]@{})
+        } elseif ($null -eq $state.providers) {
+            $state.providers = [pscustomobject]@{}
+        }
+        if ($null -eq $state.PSObject.Properties['indices']) {
+            $state | Add-Member -MemberType NoteProperty -Name indices -Value ([pscustomobject]@{})
+        } elseif ($null -eq $state.indices) {
+            $state.indices = [pscustomobject]@{}
+        }
+        foreach ($provider in @('openai','nvidia','gemini','groq')) {
+            $index = switch ($provider) {
+                'openai' { [int]$script:GemmaOpenAIApiKeyIndex }
+                'nvidia' { [int]$script:GemmaNvidiaApiKeyIndex }
+                'gemini' { [int]$script:GemmaGeminiApiKeyIndex }
+                'groq' { [int]$script:GemmaGroqApiKeyIndex }
+            }
+            if ($null -ne $state.indices.PSObject.Properties[$provider]) {
+                $state.indices.$provider = $index
+            } else {
+                $state.indices | Add-Member -MemberType NoteProperty -Name $provider -Value $index
+            }
+        }
+
         $directory = Split-Path -Parent $path
         if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
             [void][IO.Directory]::CreateDirectory($directory)
         }
-        $json = ConvertTo-Json -InputObject $state -Compress
+        $json = ConvertTo-Json -InputObject $state -Depth 20
         [IO.File]::WriteAllText($temporaryPath, $json, (New-Object System.Text.UTF8Encoding($false)))
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             [IO.File]::Replace($temporaryPath, $path, $null)
@@ -609,7 +673,7 @@ function Save-GemmaApiKeyRotationState {
             [IO.File]::Move($temporaryPath, $path)
         }
     } catch {
-        Write-Warning ("Could not save API key rotation state: {0}" -f $_.Exception.Message)
+        Write-Warning ("Could not save API key round-robin state: {0}" -f $_.Exception.Message)
         if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
             Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
         }
@@ -618,7 +682,7 @@ function Save-GemmaApiKeyRotationState {
 
 function Set-GemmaApiKeyRotationIndex {
     param(
-        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','gemini')][string]$Provider,
+        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','gemini','groq')][string]$Provider,
         [Parameter(Mandatory = $true)][int]$NextIndex
     )
 
@@ -638,41 +702,13 @@ function Set-GemmaApiKeyRotationIndex {
             if ($keyCount -le 0) { return }
             $script:GemmaGeminiApiKeyIndex = (($NextIndex % $keyCount) + $keyCount) % $keyCount
         }
+        'groq' {
+            $keyCount = @($script:GroqApiKeys).Count
+            if ($keyCount -le 0) { return }
+            $script:GemmaGroqApiKeyIndex = (($NextIndex % $keyCount) + $keyCount) % $keyCount
+        }
     }
 
     Save-GemmaApiKeyRotationState
 }
-
-function Import-GemmaApiKeyRotationState {
-    $path = Get-GemmaApiKeyRotationStatePath
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
-
-    try {
-        $state = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
-        foreach ($provider in @('openai','nvidia','gemini')) {
-            $property = $state.PSObject.Properties[$provider]
-            if ($null -eq $property) { continue }
-            $savedIndex = 0
-            if (-not [int]::TryParse([string]$property.Value, [ref]$savedIndex) -or $savedIndex -lt 0) { continue }
-            switch ($provider) {
-                'openai' {
-                    $keyCount = @($script:OpenAIApiKeys).Count
-                    if ($keyCount -gt 0) { $script:GemmaOpenAIApiKeyIndex = $savedIndex % $keyCount }
-                }
-                'nvidia' {
-                    $keyCount = @($script:NvidiaApiKeys).Count
-                    if ($keyCount -gt 0) { $script:GemmaNvidiaApiKeyIndex = $savedIndex % $keyCount }
-                }
-                'gemini' {
-                    $keyCount = @($script:GeminiApiKeys).Count
-                    if ($keyCount -gt 0) { $script:GemmaGeminiApiKeyIndex = $savedIndex % $keyCount }
-                }
-            }
-        }
-    } catch {
-        Write-Warning ("Could not load API key rotation state: {0}" -f $_.Exception.Message)
-    }
-}
-
-Import-GemmaApiKeyRotationState
 

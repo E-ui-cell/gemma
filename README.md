@@ -68,6 +68,16 @@ by child processes, and the terminal title. It does not sandbox the agent:
 absolute paths and arbitrary PowerShell commands can still access locations
 outside the current directory.
 
+## API key configuration
+
+GEMMA reads `%USERPROFILE%\.gemma\round-robin.json` (or `$HOME/.gemma/round-robin.json`)
+using the same `providers` and `indices` structure as `opencode-gemma`. A
+non-empty provider list for `openai`, `nvidia`, `gemini`, or `groq` takes
+precedence over that provider's environment keys; otherwise GEMMA uses the
+existing environment-key fallback. The `indices` object stores each provider's
+next key slot and is updated after requests. This file contains plaintext API
+keys, so protect it with appropriate user-account file permissions.
+
 ## Development
 
 `gemma.ps1` is the interactive TUI application, not a test harness. Do not
