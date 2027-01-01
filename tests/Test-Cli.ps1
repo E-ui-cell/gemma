@@ -86,20 +86,23 @@ Assert-True ($r.ExitCode -ne 0) 'failed one-shot prompt returns a non-zero exit 
 Write-Host '[OpenAI Responses, non-GPT chat, Gemini]'
 Reset-Mock $mock
 Add-MockReply $mock -Chunks (ConvertTo-SseChunks -Events @(
+        (J @{ type = 'response.reasoning_summary_text.delta'; output_index = 0; summary_index = 0; delta = 'LUNA-THOUGHT-PRIVATE' }),
         (J @{ type = 'response.output_text.delta'; output_index = 0; content_index = 0; delta = 'LUNA-OK' }),
         (J @{ type = 'response.completed'; response = @{ id = 'r1'; status = 'completed'; output = @(@{ type = 'message'; role = 'assistant'; content = @(@{ type = 'output_text'; text = 'LUNA-OK' }) }); usage = @{ input_tokens = 1; output_tokens = 1 } } })))
 $r = Run 'responses' 'openai:gpt-6-luna'
 $p = Posts
 Assert-True ($p.Count -ge 1 -and $p[0].Host -eq 'api.openai.com' -and $p[0].Path -eq '/v1/responses') 'gpt-6-luna uses /v1/responses'
 Assert-True ($r.Output.Contains('LUNA-OK')) 'Responses stream text is shown'
+Assert-True ($r.Output -notmatch 'LUNA-THOUGHT-PRIVATE') 'one-shot output does not leak folded thoughts'
 if ($p.Count) { $b = $p[0].Body | ConvertFrom-Json; Assert-True ($null -ne $b.input -and $null -eq $b.messages) 'Responses body uses input, not messages' }
 
 Reset-Mock $mock
-Add-MockReply $mock -Chunks (ConvertTo-SseChunks -Events @((J @{ candidates = @(@{ content = @{ role = 'model'; parts = @(@{ text = 'GEMINI-OK' }) }; finishReason = 'STOP' }) })))
+Add-MockReply $mock -Chunks (ConvertTo-SseChunks -Events @((J @{ candidates = @(@{ content = @{ role = 'model'; parts = @(@{ text = 'GEMINI-THOUGHT-PRIVATE'; thought = $true }, @{ text = 'GEMINI-OK' }) }; finishReason = 'STOP' }) })))
 $r = Run 'gemini' 'gemini:gemini-3-flash-preview'
 $p = Posts
 Assert-True ($p.Count -ge 1 -and $p[0].Host -eq 'generativelanguage.googleapis.com' -and $p[0].Key -eq 'gemini1') 'gemini host and key'
 Assert-True ($r.Output.Contains('GEMINI-OK')) 'gemini stream text is shown'
+Assert-True ($r.Output -notmatch 'GEMINI-THOUGHT-PRIVATE') 'one-shot output does not leak folded Gemini thoughts'
 
 Write-Host '[Antigravity]'
 Reset-Mock $mock

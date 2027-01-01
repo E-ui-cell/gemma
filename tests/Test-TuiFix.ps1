@@ -366,6 +366,9 @@ $conversationSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Conv
 Assert-True ($conversationSource.Contains('$ContentsObject = ConvertTo-GemmaBoundedToolOutputs')) "provider payloads share the bounded tool-output projection"
 Assert-True ($conversationSource.Contains('Offload-GemmaCompletedTextAttachments')) "large text attachments are offloaded after their reply"
 Assert-True ($conversationSource.Contains("Build-GemmaOpenAIResponsesPayload -SystemInstruction `$null -Contents `$contents -NoTools")) "manual compaction uses the Responses API for GPT-6 Luna"
+Assert-True ($turnSource.Contains("response.reasoning_summary_text.delta")) "OpenAI reasoning summaries enter the folded thought stream"
+Assert-True ($turnSource.Contains("ConcurrentQueue[object]")) "stream queue carries thought and answer chunks"
+Assert-True ($turnSource.Contains("-not `$thoughtDisplayState.Active")) "spinner does not overwrite the live thought ticker"
 $sessionSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Sessions.ps1') -Raw
 Assert-True ($sessionSource.Contains('[IO.File]::Replace($tempPath, $Path, [NullString]::Value)')) "session snapshots replace atomically on repeat saves"
 

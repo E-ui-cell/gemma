@@ -28,13 +28,13 @@ deliberately not green.
 
 | Suite | Coverage |
 |---|---|
-| `Cli` | Real `gemma.ps1 -p` one-shot flows against loopback mocks: NVIDIA streaming, UTF-8 byte splits, 401 key rotation, 429 retry, tool round trip, truncated stream, OpenAI Responses, Gemini, and Antigravity. |
+| `Cli` | Real `gemma.ps1 -p` one-shot flows against loopback mocks: NVIDIA streaming, UTF-8 byte splits, 401 key rotation, 429 retry, tool round trip, truncated stream, OpenAI Responses (including hidden reasoning summaries), Gemini, and Antigravity. |
 | `Payloads` | Serialized provider builders, tool-call pairing, private-field filtering, history non-mutation, `/compact` request body and destination, loopback-only routing. |
 | `Sessions` | Session snapshot content, media/signature omission, image token estimate, overwrite, resume, and traversal rejection. |
 | `Static` | PowerShell parsing, PS7-only syntax, UTF-8 BOM checks for non-ASCII source, duplicate top-level functions. |
 | `Tools` | File read/edit/write/grep behavior, executor routing, plan/ask permission behavior; OS-specific shell paths are explicitly skipped off Windows. |
 | `FixPass`, `TuiFix` | Existing focused regression suites. |
-| `Soak` | Optional 30-turn real chat-loop run with scripted input, tool calls, failure rollback, `/compact`, payload-size and session-canary checks. The interactive editor and `gemma.ps1` entry point are not started. |
+| `Soak` | Optional 30-turn real chat-loop run with scripted input, tool calls, failure rollback, `/compact`, separated thought/answer deltas, payload-size and session-canary checks. The interactive editor and `gemma.ps1` entry point are not started. |
 
 The production URL seam in `providers/Endpoints.ps1` is inert unless
 `GEMMA_TEST_MODE=1`; it then requires an `http` loopback-only base URL. Tests run

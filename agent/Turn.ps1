@@ -378,7 +378,7 @@
 
             if ($streamingActive) {
 
-                $streamQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+                $streamQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
 
                 $streamState = [hashtable]::Synchronized(@{
 
@@ -940,18 +940,12 @@
 
 
 
-                            if (-not [string]::IsNullOrEmpty([string]$incomingPart.text) -and (-not $isThought -or $IncludeThoughts)) {
-
-                                if ($isThought -and -not $ParseState.LastPartWasThought) {
-
-                                    & $EmitText '[Thought summary]' $CurrentAttempt
-
-                                    & $EmitText ([string][char]10) $CurrentAttempt
-
+                            if (-not [string]::IsNullOrEmpty([string]$incomingPart.text)) {
+                                if ($isThought) {
+                                    $streamQueue.Enqueue([pscustomobject]@{ Type = 'thought'; Text = [string]$incomingPart.text })
+                                } else {
+                                    & $EmitText ([string]$incomingPart.text) $CurrentAttempt
                                 }
-
-                                & $EmitText ([string]$incomingPart.text) $CurrentAttempt
-
                             }
 
                             $ParseState.LastPartWasThought = $isThought
@@ -1785,18 +1779,24 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                                     if ($null -ne $rDelta) {
 
-                                        if ($rDelta -is [string]) { $script:_nvidiaReasoning += $rDelta }
+                                        $thoughtChunk = ''
+
+                                        if ($rDelta -is [string]) { $thoughtChunk = [string]$rDelta; $script:_nvidiaReasoning += $rDelta }
 
                                         elseif ($rDelta -is [array]) {
 
                                             foreach ($rItem in $rDelta) {
 
-                                                if ($rItem -is [string]) { $script:_nvidiaReasoning += $rItem }
+                                                if ($rItem -is [string]) { $thoughtChunk += [string]$rItem; $script:_nvidiaReasoning += $rItem }
 
-                                                elseif ($null -ne $rItem.text) { $script:_nvidiaReasoning += [string]$rItem.text }
+                                                elseif ($null -ne $rItem.text) { $thoughtChunk += [string]$rItem.text; $script:_nvidiaReasoning += [string]$rItem.text }
 
                                             }
 
+                                        }
+
+                                        if (-not [string]::IsNullOrEmpty($thoughtChunk)) {
+                                            $streamQueue.Enqueue([pscustomobject]@{ Type = 'thought'; Text = $thoughtChunk })
                                         }
 
                                     }
@@ -2456,9 +2456,12 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                                             if (-not [string]::IsNullOrEmpty($deltaText)) {
 
                                                 & $emitOpenAIText $deltaText
-
                                             }
-
+                                        } elseif ($eventType -eq 'response.reasoning_summary_text.delta') {
+                                            $deltaText = [string]$sseEvent.delta
+                                            if (-not [string]::IsNullOrEmpty($deltaText)) {
+                                                $streamQueue.Enqueue([pscustomobject]@{ Type = 'thought'; Text = $deltaText })
+                                            }
                                         } elseif ($eventType -eq 'response.completed') {
 
                                             $completedResponse = $sseEvent.response
@@ -2851,6 +2854,56 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             }
 
+            $thoughtDisplayState = @{
+                Text = ''
+                VisibleText = ''
+                Active = $false
+                Width = 0
+            }
+
+            $writeThoughtChunk = {
+
+                param([string]$Chunk)
+
+                if ([string]::IsNullOrEmpty($Chunk)) { return }
+                $thoughtDisplayState.Text += $Chunk
+                if ($streamDisplayState.CommandMode) { return }
+
+                $canOutput = $false
+                try { $canOutput = -not [Console]::IsOutputRedirected } catch {}
+                if (-not $canOutput) { return }
+
+                $plainText = [regex]::Replace($thoughtDisplayState.Text, '[\r\n\t\x00-\x1F\x7F]+', ' ')
+                $plainText = [regex]::Replace($plainText, ' {2,}', ' ').Trim()
+                try { $width = [Math]::Max(20, [Console]::WindowWidth - 1) } catch { $width = 71 }
+                $label = '[thinking '
+                $maxText = [Math]::Max(1, $width - $label.Length - 1)
+                if ($plainText.Length -gt $maxText) { $plainText = $plainText.Substring($plainText.Length - $maxText) }
+                $line = ($label + $plainText + ']')
+                if ($line.Length -gt $width) { $line = $line.Substring(0, $width) }
+                $thoughtDisplayState.VisibleText = $line
+                $thoughtDisplayState.Width = $width
+                $thoughtDisplayState.Active = $true
+                try {
+                    [Console]::ForegroundColor = $script:GemmaTheme.Muted
+                    [Console]::Write("`r" + $line + (' ' * [Math]::Max(0, $width - $line.Length)))
+                    [Console]::ResetColor()
+                } catch {}
+
+            }
+
+            $finishThoughtTicker = {
+
+                if (-not $thoughtDisplayState.Active) { return }
+
+                try {
+                    [Console]::ResetColor()
+                    [Console]::WriteLine()
+                } catch {}
+                $thoughtDisplayState.Active = $false
+
+            }
+
             $writeStreamFrameHeader = {
 
                 if (-not $streamDisplayState.ShowFrame -or $streamDisplayState.HeaderDrawn) { return }
@@ -2929,6 +2982,8 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ([string]::IsNullOrEmpty($Chunk)) { return }
 
+                & $finishThoughtTicker
+
                 $Chunk = $Chunk.Replace(([string][char]9),'    ')
 
                 $streamDisplayState.OutputText += $Chunk
@@ -3001,9 +3056,14 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($streamingActive -and $null -ne $streamQueue) {
 
-                    while ($streamQueue.TryDequeue([ref]$streamDelta)) {
+                    $streamItem = $null
+                    while ($streamQueue.TryDequeue([ref]$streamItem)) {
 
-                        & $writeStreamChunk $streamDelta
+                        if ($null -ne $streamItem -and $null -ne $streamItem.PSObject.Properties['Type'] -and [string]$streamItem.Type -eq 'thought') {
+                            & $writeThoughtChunk ([string]$streamItem.Text)
+                        } else {
+                            & $writeStreamChunk ([string]$streamItem)
+                        }
 
                     }
 
@@ -3035,7 +3095,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
 
 
-                if (-not $streamDisplayState.HasOutput -and $canAnimateOutput) {
+                if (-not $streamDisplayState.HasOutput -and -not $thoughtDisplayState.Active -and $canAnimateOutput) {
 
                     $frame = $frames[$i % $frames.Length]
 
@@ -3059,13 +3119,19 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             if (-not $cancelled -and $streamingActive -and $null -ne $streamQueue) {
 
-                while ($streamQueue.TryDequeue([ref]$streamDelta)) {
+                $streamItem = $null
+                while ($streamQueue.TryDequeue([ref]$streamItem)) {
 
-                    & $writeStreamChunk $streamDelta
+                    if ($null -ne $streamItem -and $null -ne $streamItem.PSObject.Properties['Type'] -and [string]$streamItem.Type -eq 'thought') {
+                        & $writeThoughtChunk ([string]$streamItem.Text)
+                    } else {
+                        & $writeStreamChunk ([string]$streamItem)
+                    }
 
                 }
 
             }
+            & $finishThoughtTicker
 
             if (-not $cancelled -and $streamingActive -and
 
@@ -4060,11 +4126,11 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             $replyTextParts = @(
 
-                $modelParts | Where-Object { $null -ne $_.text -and ($script:VerboseOutput -or -not $_.thought) } |
+                $modelParts | Where-Object { $null -ne $_.text -and -not $_.thought } |
 
                     ForEach-Object {
 
-                        if ($_.thought) { "[Thought summary]`n$([string]$_.text)" } else { [string]$_.text }
+                        [string]$_.text
 
                     }
 
@@ -4092,10 +4158,14 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             $thoughtText = (($thoughtTextParts -join "`n").Trim())
 
-            if (-not [string]::IsNullOrWhiteSpace($thoughtText) -and -not $script:VerboseOutput -and -not $script:CommandMode) {
-
-                Write-GemmaCollapsedBlock -Text $thoughtText -Label 'thoughts'
-
+            if ([string]::IsNullOrWhiteSpace($thoughtText)) { $thoughtText = [string]$thoughtDisplayState.Text }
+            if (-not [string]::IsNullOrWhiteSpace($thoughtText)) {
+                $script:LastToolOutput = $thoughtText.TrimEnd()
+                $script:LastToolOutputLabel = 'thoughts'
+                $script:LastToolOutputExpanded = $false
+                if (-not $streamedFinalResponse -and -not $script:CommandMode) {
+                    Write-GemmaCollapsedBlock -Text $thoughtText -Label 'thoughts'
+                }
             }
 
             if ($script:CommandMode -and -not $streamedFinalResponse) { $reply = [regex]::Replace($reply.Trim(),'(?s)^```[a-zA-Z0-9_-]*\s*|\s*```$','').Trim() }

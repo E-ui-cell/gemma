@@ -6,6 +6,7 @@ $mock = Start-MockServer
 function J($o) { ConvertTo-Json -InputObject $o -Depth 20 -Compress }
 function Reply([string]$text) {
     ConvertTo-SseChunks -Size 400 -Events @(
+        (J @{ choices = @(@{ index = 0; delta = @{ reasoning_content = "considering $text" } }) }),
         (J @{ choices = @(@{ index = 0; delta = @{ content = $text } }) }),
         (J @{ choices = @(@{ index = 0; delta = @{}; finish_reason = 'stop' }) }),
         '[DONE]'
@@ -78,6 +79,8 @@ if ($posts.Count) { [void](Save-Artifact 'last-request.json' $posts[-1].Body) }
 Assert-True ($script:TestInputs.Count -eq 0) "scripted chat loop consumed all inputs" "remaining=$($script:TestInputs.Count)"
 Assert-True ($posts.Count -ge $turns) "all $turns turns produced provider requests" "requests=$($posts.Count)"
 Assert-True ($posts[-1].Body -match 'SUMMARY-MARK' -and $posts[-1].Body -notmatch '"turn 2"') 'after /compact the summary replaces old turns'
+Assert-True ($script:LastAssistantReply -match 'answer 30' -and $script:LastAssistantReply -notmatch 'considering') 'thought deltas stay out of the assistant answer'
+Assert-True ($script:LastToolOutputLabel -eq 'thoughts' -and $script:LastToolOutput -match 'considering answer 30') 'full thought text remains available to expand after streaming'
 $failedTurnRequests = @($posts | Where-Object { $_.Body -match 'POISON-TURN' })
  $afterFailureRequests = @($posts | Where-Object { $_.Body -match '"turn 10"' })
 Assert-True ($failedTurnRequests.Count -eq 1 -and $afterFailureRequests.Count -gt 0 -and $afterFailureRequests[0].Body -notmatch 'POISON-TURN') 'failed turn is sent once and rolled back before the next request' "matching requests=$($failedTurnRequests.Count)"
