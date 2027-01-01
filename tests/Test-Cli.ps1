@@ -40,6 +40,19 @@ Assert-True ($body.stream -eq $true -or $null -eq $body.stream_options) 'stream_
 Assert-True ($r.Output.Contains($text)) 'UTF-8 reply split mid-character is printed intact'
 Assert-True ($r.Output -notmatch 'CANARY') 'no API key in console output'
 
+Write-Host '[Persisted API key slot]'
+$rotationDirectory = Join-Path $env:HOME '.gemma'
+[void][IO.Directory]::CreateDirectory($rotationDirectory)
+$rotationPath = Join-Path $rotationDirectory 'key-rotation.json'
+[IO.File]::WriteAllText($rotationPath, '{"openai":0,"nvidia":1,"gemini":0}', (New-Object System.Text.UTF8Encoding($false)))
+Reset-Mock $mock
+Add-MockReply $mock -Chunks (New-NvidiaSse 'PERSISTED-KEY-OK')
+$r = Run 'persisted-key-slot' 'nvidia:qwen/qwen4-35b-a3b'
+$p = Posts
+Assert-True ($p.Count -eq 1 -and $p[0].Key -eq 'nvidia2') 'saved key slot is restored before model selection' "key=$(if ($p.Count) { $p[0].Key } else { 'none' })"
+$savedRotation = Get-Content -LiteralPath $rotationPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Assert-True ([int]$savedRotation.nvidia -eq 0) 'successful request persists the following key slot' "next=$($savedRotation.nvidia)"
+
 Write-Host '[NVIDIA key rotation]'
 Reset-Mock $mock
 Add-MockReply $mock -Status 401 -Body '{"error":{"message":"bad key","code":"invalid_api_key"}}'

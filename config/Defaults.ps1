@@ -583,4 +583,96 @@ $script:GemmaConfig = @{
     NoSession = $false
 }
 
+function Get-GemmaApiKeyRotationStatePath {
+    return (Join-Path (Join-Path $HOME '.gemma') 'key-rotation.json')
+}
+
+function Save-GemmaApiKeyRotationState {
+    $path = Get-GemmaApiKeyRotationStatePath
+    $temporaryPath = $path + '.tmp'
+    $state = @{
+        openai = [int]$script:GemmaOpenAIApiKeyIndex
+        nvidia = [int]$script:GemmaNvidiaApiKeyIndex
+        gemini = [int]$script:GemmaGeminiApiKeyIndex
+    }
+
+    try {
+        $directory = Split-Path -Parent $path
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            [void][IO.Directory]::CreateDirectory($directory)
+        }
+        $json = ConvertTo-Json -InputObject $state -Compress
+        [IO.File]::WriteAllText($temporaryPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            [IO.File]::Replace($temporaryPath, $path, $null)
+        } else {
+            [IO.File]::Move($temporaryPath, $path)
+        }
+    } catch {
+        Write-Warning ("Could not save API key rotation state: {0}" -f $_.Exception.Message)
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Set-GemmaApiKeyRotationIndex {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('openai','nvidia','gemini')][string]$Provider,
+        [Parameter(Mandatory = $true)][int]$NextIndex
+    )
+
+    switch ($Provider) {
+        'openai' {
+            $keyCount = @($script:OpenAIApiKeys).Count
+            if ($keyCount -le 0) { return }
+            $script:GemmaOpenAIApiKeyIndex = (($NextIndex % $keyCount) + $keyCount) % $keyCount
+        }
+        'nvidia' {
+            $keyCount = @($script:NvidiaApiKeys).Count
+            if ($keyCount -le 0) { return }
+            $script:GemmaNvidiaApiKeyIndex = (($NextIndex % $keyCount) + $keyCount) % $keyCount
+        }
+        'gemini' {
+            $keyCount = @($script:GeminiApiKeys).Count
+            if ($keyCount -le 0) { return }
+            $script:GemmaGeminiApiKeyIndex = (($NextIndex % $keyCount) + $keyCount) % $keyCount
+        }
+    }
+
+    Save-GemmaApiKeyRotationState
+}
+
+function Import-GemmaApiKeyRotationState {
+    $path = Get-GemmaApiKeyRotationStatePath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+
+    try {
+        $state = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        foreach ($provider in @('openai','nvidia','gemini')) {
+            $property = $state.PSObject.Properties[$provider]
+            if ($null -eq $property) { continue }
+            $savedIndex = 0
+            if (-not [int]::TryParse([string]$property.Value, [ref]$savedIndex) -or $savedIndex -lt 0) { continue }
+            switch ($provider) {
+                'openai' {
+                    $keyCount = @($script:OpenAIApiKeys).Count
+                    if ($keyCount -gt 0) { $script:GemmaOpenAIApiKeyIndex = $savedIndex % $keyCount }
+                }
+                'nvidia' {
+                    $keyCount = @($script:NvidiaApiKeys).Count
+                    if ($keyCount -gt 0) { $script:GemmaNvidiaApiKeyIndex = $savedIndex % $keyCount }
+                }
+                'gemini' {
+                    $keyCount = @($script:GeminiApiKeys).Count
+                    if ($keyCount -gt 0) { $script:GemmaGeminiApiKeyIndex = $savedIndex % $keyCount }
+                }
+            }
+        }
+    } catch {
+        Write-Warning ("Could not load API key rotation state: {0}" -f $_.Exception.Message)
+    }
+}
+
+Import-GemmaApiKeyRotationState
 

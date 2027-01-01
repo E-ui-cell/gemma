@@ -3203,7 +3203,16 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 catch {}
 
-
+                if ($requestApiKeys.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
+                    $nextKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    if ($usingOpenAI) {
+                        Set-GemmaApiKeyRotationIndex -Provider 'openai' -NextIndex $nextKeyIndex
+                    } elseif ($usingNvidia) {
+                        Set-GemmaApiKeyRotationIndex -Provider 'nvidia' -NextIndex $nextKeyIndex
+                    } elseif ($requestProviderName -eq 'gemini') {
+                        Set-GemmaApiKeyRotationIndex -Provider 'gemini' -NextIndex $nextKeyIndex
+                    }
+                }
 
                 Rollback-GemmaTurn -History $Contents -StartCount $turnStartCount
 
@@ -3297,18 +3306,15 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
             if ($hasRunspaceError) {
 
-                if ($usingOpenAI -and $requestApiKeys.Count -gt 1 -and
-
-                    $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
-
-                    $script:GemmaOpenAIApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
-
-                } elseif ($requestProviderName -eq 'gemini' -and $requestApiKeys.Count -gt 1 -and
-
-                    $requestStats.KeySlotsTried.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
-
-                    $script:GemmaGeminiApiKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
-
+                if ($requestApiKeys.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
+                    $nextKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    if ($usingOpenAI) {
+                        Set-GemmaApiKeyRotationIndex -Provider 'openai' -NextIndex $nextKeyIndex
+                    } elseif ($usingNvidia) {
+                        Set-GemmaApiKeyRotationIndex -Provider 'nvidia' -NextIndex $nextKeyIndex
+                    } elseif ($requestProviderName -eq 'gemini') {
+                        Set-GemmaApiKeyRotationIndex -Provider 'gemini' -NextIndex $nextKeyIndex
+                    }
                 }
 
                 Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode ([string]$requestStats.ErrorCode) -ErrorMessage ([string]$requestStats.ErrorMessage)
@@ -3707,7 +3713,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:GemmaOpenAIApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaApiKeyRotationIndex -Provider 'openai' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count)
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3729,7 +3735,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:GemmaNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaApiKeyRotationIndex -Provider 'nvidia' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count)
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3743,7 +3749,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
-                $script:GemmaGeminiApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaApiKeyRotationIndex -Provider 'gemini' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count)
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
