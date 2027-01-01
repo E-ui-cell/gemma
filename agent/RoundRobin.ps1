@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # Multi-Provider Round-Robin API Key Rotator & Storage Manager
 # Compliant with Windows PowerShell 5.1 & round-robin.md specifications.
 # ==============================================================================
@@ -74,11 +74,7 @@ function Save-GemmaRoundRobinState {
         }
         $json = $payload | ConvertTo-Json -Depth 10
         [System.IO.File]::WriteAllText($temporaryPath, $json, (New-Object System.Text.UTF8Encoding($false)))
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            [System.IO.File]::Replace($temporaryPath, $path, $null)
-        } else {
-            [System.IO.File]::Move($temporaryPath, $path)
-        }
+        Move-Item -LiteralPath $temporaryPath -Destination $path -Force
     } catch {
         Write-Warning ("Could not save API key round-robin state: {0}" -f $_.Exception.Message)
         if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {

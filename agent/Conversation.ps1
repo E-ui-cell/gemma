@@ -122,10 +122,10 @@
     } elseif ($Provider -eq 'nvidia') {
         # NVIDIA NIM uses OpenAI-compatible reasoning_effort on supported models.
         $parameter = 'reasoning_effort'
-    } elseif ($Model -match '(?i)gemini[-.]?3') {
-        $parameter = 'generationConfig.thinkingConfig.thinkingLevel'
-    } elseif ($Model -match '(?i)gemini[-.]?2.5') {
+    } elseif ($Model -match '(?i)gemini[-.]?2\.5') {
         $parameter = 'generationConfig.thinkingConfig.thinkingBudget'
+    } elseif ($Model -match '(?i)gemini[-.]?(3|helium|hydrogen|thinking|exp)' -or $Provider -eq 'gemini' -or $Provider -eq 'antigravity') {
+        $parameter = 'generationConfig.thinkingConfig.thinkingLevel'
     }
 
     return [pscustomobject]@{
