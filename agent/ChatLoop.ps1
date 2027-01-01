@@ -119,9 +119,19 @@ function Invoke-GemmaDirectoryCommand {
             return
         }
         $oldDirectory = (Get-Location).Path
-        Set-Location -LiteralPath $resolvedTarget -ErrorAction Stop
-        $script:PreviousDirectory = $oldDirectory
-        Write-Host (Get-Location).Path -ForegroundColor Green
+        $oldProcessDirectory = [Environment]::CurrentDirectory
+        try {
+            Set-Location -LiteralPath $resolvedTarget -ErrorAction Stop
+            [IO.Directory]::SetCurrentDirectory((Get-Location).ProviderPath)
+            $script:PreviousDirectory = $oldDirectory
+            if (Get-Command Update-GemmaWindowTitle -ErrorAction SilentlyContinue) { Update-GemmaWindowTitle }
+            Write-Host (Get-Location).Path -ForegroundColor Green
+        } catch {
+            Set-Location -LiteralPath $oldDirectory -ErrorAction SilentlyContinue
+            try { [IO.Directory]::SetCurrentDirectory($oldProcessDirectory) } catch {}
+            if (Get-Command Update-GemmaWindowTitle -ErrorAction SilentlyContinue) { Update-GemmaWindowTitle }
+            throw
+        }
     } catch {
         Write-Host ("[Could not change directory: {0}]" -f $_.Exception.Message) -ForegroundColor Red
     }

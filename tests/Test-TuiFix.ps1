@@ -363,6 +363,7 @@ Assert-True (([regex]::Matches($antigravitySource, [regex]::Escape("Invoke-Antig
 $defaultsSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'config/Defaults.ps1') -Raw
 Assert-True ($defaultsSource.Contains('$GEMMA_BRACKETED_PASTE')) "Defaults.ps1 documents GEMMA_BRACKETED_PASTE"
 Assert-True ($defaultsSource.Contains('$GEMMA_MODEL_CACHE_DISK')) "Defaults.ps1 documents GEMMA_MODEL_CACHE_DISK"
+Assert-True ($defaultsSource.Contains('function Update-GemmaWindowTitle')) "window title includes the active working directory"
 
 $turnSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Turn.ps1') -Raw
 Assert-True ($turnSource.Contains("-ForegroundColor Yellow")) "guard issues print as warnings, not red spam"

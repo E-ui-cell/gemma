@@ -46,8 +46,8 @@ constraints.
   terminal supports every feature there. Clipboard, terminal rendering,
   TLS, and model capabilities vary; report unsupported features clearly.
 - Preserve familiar existing workflows where possible, but do not add
-  `/copy` or `/paste` commands: use normal terminal selection and Ctrl+V
-  bracketed/legacy paste behavior instead.
+  unnecessary proprietary command names. `/copy`, `/paste`, and `/cd` are
+  provided for familiar clipboard and working-directory workflows.
 
 ## Current shape
 
@@ -58,10 +58,15 @@ Windows-specific integration is in `windows/`. This organization describes
 today's code, not a requirement for the final architecture.
 
 Implemented foundations include provider streaming and tool calls, interactive
-completion and paste handling, `/shot` from clipboard memory, bounded
-request-time output/media projection, automatic local session snapshots,
-`/resume`, and LLM-backed `/compact`. See [`TODO.md`](TODO.md) for the
-compatibility and feature checklist, including unfinished work.
+completion and paste handling, `/copy`, `/paste`, `/cd`, `/shot` from clipboard
+memory, bounded request-time output/media projection, automatic local session
+snapshots, `/resume`, and LLM-backed `/compact`. See [`TODO.md`](TODO.md) for
+the compatibility and feature checklist, including unfinished work.
+
+`/cd` updates PowerShell's current location, the process working directory used
+by child processes, and the terminal title. It does not sandbox the agent:
+absolute paths and arbitrary PowerShell commands can still access locations
+outside the current directory.
 
 ## Development
 

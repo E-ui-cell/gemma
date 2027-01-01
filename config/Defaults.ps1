@@ -138,7 +138,20 @@ $GEMMA_BRACKETED_PASTE = 'on'                      # 'off' disables terminal bra
 $GEMMA_PASTE_TAB_WIDTH = 4                        # spaces per tab character in pasted text
 $GEMMA_MODEL_CACHE_DISK = 'on'                     # 'off' disables the ~/.gemma/model-completion-cache.json warm-start for .model completion
 $GEMMA_CONSOLE_TITLE = 'GEMMA CLI'
-try { $Host.UI.RawUI.WindowTitle = $GEMMA_CONSOLE_TITLE } catch {}
+function Update-GemmaWindowTitle {
+    $currentDirectory = ''
+    try { $currentDirectory = [string](Get-Location).ProviderPath } catch {}
+    if ([string]::IsNullOrWhiteSpace($currentDirectory)) { $currentDirectory = [string]$GEMMA_CONSOLE_TITLE }
+    $homeDirectory = [Environment]::GetFolderPath('UserProfile')
+    if (-not [string]::IsNullOrWhiteSpace($homeDirectory) -and
+        $currentDirectory.StartsWith($homeDirectory, [StringComparison]::OrdinalIgnoreCase) -and
+        ($currentDirectory.Length -eq $homeDirectory.Length -or
+         $currentDirectory[$homeDirectory.Length] -in @([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))) {
+        $currentDirectory = '~' + $currentDirectory.Substring($homeDirectory.Length)
+    }
+    try { $Host.UI.RawUI.WindowTitle = 'GEMMA  ' + $currentDirectory } catch {}
+}
+Update-GemmaWindowTitle
 
 # API KEY ROTATION — wildcard auto-discovery.
 # Any environment variable whose NAME matches one of the given wildcard patterns

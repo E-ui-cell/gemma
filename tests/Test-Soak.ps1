@@ -10,6 +10,8 @@ function Invoke-GemmaDirectCommand {
     if ($Name -eq 'clipboard-write') { $script:ClipboardMockWritten = $Argument; return @{ written = $true } }
     throw "Unexpected direct command: $Name"
 }
+$script:WindowTitleRefreshCount = 0
+function Update-GemmaWindowTitle { $script:WindowTitleRefreshCount++ }
 $entrySource = [IO.File]::ReadAllText((Join-Path $script:GemmaRepo 'gemma.ps1'))
 Assert-True ($entrySource.Contains("'.copy','.paste','.cd'")) 'copy, paste, and cd are registered for slash completion'
 $script:LastAssistantReply = 'latest assistant answer'
@@ -23,12 +25,15 @@ Assert-True ($script:ClipboardMockWritten -eq 'saved assistant answer') '/copy f
 $pasteParts = Get-GemmaPasteUserParts
 Assert-True (@($pasteParts).Count -eq 1 -and $pasteParts[0].text -eq $script:ClipboardMockText) '/paste uses clipboard text as the next prompt'
 $oldDirectory = (Get-Location).Path
+$oldProcessDirectory = [Environment]::CurrentDirectory
 $targetDirectory = Join-Path $script:Sandbox 'cd-target'
 [void][IO.Directory]::CreateDirectory($targetDirectory)
 Invoke-GemmaDirectoryCommand -Argument $targetDirectory
 $changedDirectory = (Get-Location).Path
+$changedProcessDirectory = [Environment]::CurrentDirectory
 Invoke-GemmaDirectoryCommand -Argument '-'
-Assert-True ($changedDirectory -eq [IO.Path]::GetFullPath($targetDirectory) -and (Get-Location).Path -eq $oldDirectory) '/cd changes directory and /cd - returns to the previous directory'
+Assert-True ($changedDirectory -eq [IO.Path]::GetFullPath($targetDirectory) -and $changedProcessDirectory -eq $changedDirectory -and (Get-Location).Path -eq $oldDirectory -and [Environment]::CurrentDirectory -eq $oldProcessDirectory) '/cd updates PowerShell and process working directories; /cd - returns to the previous directory'
+Assert-True ($script:WindowTitleRefreshCount -eq 2) '/cd refreshes the terminal title after each directory change'
 
 $mock = Start-MockServer
 function J($o) { ConvertTo-Json -InputObject $o -Depth 20 -Compress }

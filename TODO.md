@@ -72,7 +72,7 @@
   user confirmation and without overwriting existing instructions silently.
 - [ ] Keep common editing behavior in the terminal: Tab completion, history,
   multiline input, Ctrl+C cancellation, Ctrl+V paste, and readable streaming.
-  Do not add `/copy` or `/paste` commands.
+  `/copy`, `/paste`, and `/cd` are implemented as familiar convenience commands.
 
 ### Reliability, safety, and usability
 
