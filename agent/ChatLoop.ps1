@@ -51,6 +51,82 @@ function Invoke-GemmaClipboardShot {
     }
 }
 
+function Get-GemmaLatestAssistantText {
+    param([System.Collections.IList]$History = $null)
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:LastAssistantReply)) {
+        return [string]$script:LastAssistantReply
+    }
+    if ($null -eq $History) { return '' }
+    for ($turnIndex = $History.Count - 1; $turnIndex -ge 0; $turnIndex--) {
+        $turn = $History[$turnIndex]
+        if ([string]$turn.role -ne 'model') { continue }
+        $parts = @($turn.parts | Where-Object { $null -ne $_.text -and -not $_.thought } | ForEach-Object { [string]$_.text })
+        if ($parts.Count -gt 0) { return [string]::Join("`n", $parts) }
+    }
+    return ''
+}
+
+function Invoke-GemmaCopyCommand {
+    param([System.Collections.IList]$History = $null)
+    $text = Get-GemmaLatestAssistantText -History $History
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        Write-Host '[There is no assistant reply to copy.]' -ForegroundColor Yellow
+        return
+    }
+    try {
+        [void](Invoke-GemmaDirectCommand -Name 'clipboard-write' -Argument $text)
+        Write-Host ("[Copied latest assistant reply: {0} characters]" -f $text.Length) -ForegroundColor Green
+    } catch {
+        Write-Host ("[Could not copy assistant reply: {0}]" -f $_.Exception.Message) -ForegroundColor Red
+    }
+}
+
+function Get-GemmaPasteUserParts {
+    try {
+        $clipboard = Invoke-GemmaDirectCommand -Name 'clipboard-read' -Argument ''
+        $text = [string]$clipboard.text
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            Write-Host '[Clipboard has no text to paste.]' -ForegroundColor Yellow
+            return $null
+        }
+        Write-Host ("[Using clipboard text as the next prompt: {0} characters]" -f $text.Length) -ForegroundColor DarkGray
+        return ,@(@{ text = $text })
+    } catch {
+        Write-Host ("[Could not read clipboard text: {0}]" -f $_.Exception.Message) -ForegroundColor Red
+        return $null
+    }
+}
+
+function Invoke-GemmaDirectoryCommand {
+    param([string]$Argument = '')
+    $target = $Argument.Trim().Trim('"').Trim("'")
+    if ([string]::IsNullOrWhiteSpace($target)) {
+        Write-Host (Get-Location).Path -ForegroundColor Cyan
+        return
+    }
+    if ($target -eq '-') {
+        $target = [string]$script:PreviousDirectory
+        if ([string]::IsNullOrWhiteSpace($target)) {
+            Write-Host '[No previous directory is available.]' -ForegroundColor Yellow
+            return
+        }
+    }
+    try {
+        $pathToResolve = if ([IO.Path]::IsPathRooted($target)) { $target } else { Join-Path (Get-Location).Path $target }
+        $resolvedTarget = [IO.Path]::GetFullPath($pathToResolve)
+        if (-not (Test-Path -LiteralPath $resolvedTarget -PathType Container)) {
+            Write-Host ("[Directory not found: {0}]" -f $target) -ForegroundColor Red
+            return
+        }
+        $oldDirectory = (Get-Location).Path
+        Set-Location -LiteralPath $resolvedTarget -ErrorAction Stop
+        $script:PreviousDirectory = $oldDirectory
+        Write-Host (Get-Location).Path -ForegroundColor Green
+    } catch {
+        Write-Host ("[Could not change directory: {0}]" -f $_.Exception.Message) -ForegroundColor Red
+    }
+}
+
 function Start-GemmaChatLoop {
 # MAIN CHAT LOOP
 # ==============================================================================
@@ -157,6 +233,17 @@ while ($true) {
 
     if ($trimmedInput -ieq ".help" -or $trimmedInput.StartsWith(".help ", [StringComparison]::OrdinalIgnoreCase)) {
         Show-GemmaHelp
+        continue
+    }
+
+    if ($trimmedInput -ieq '.copy') {
+        Invoke-GemmaCopyCommand -History $Contents
+        continue
+    }
+
+    if ($trimmedInput -ieq '.cd' -or $trimmedInput.StartsWith('.cd ', [StringComparison]::OrdinalIgnoreCase)) {
+        $directoryArgument = if ($trimmedInput.Length -gt '.cd'.Length) { $trimmedInput.Substring('.cd'.Length).Trim() } else { '' }
+        Invoke-GemmaDirectoryCommand -Argument $directoryArgument
         continue
     }
 
@@ -479,7 +566,11 @@ while ($true) {
     # ==========================================================================
     # LOCAL COMMAND EXECUTION (!)
     # ==========================================================================
-    if ($trimmedInput.StartsWith("!")) {
+    if ($trimmedInput -ieq '.paste') {
+        $userParts = Get-GemmaPasteUserParts
+        if ($null -eq $userParts) { continue }
+    }
+    elseif ($trimmedInput.StartsWith("!")) {
         $commandToRun = $trimmedInput.Substring(1).Trim()
         Write-Host "`n[Executing local command: $commandToRun]" -ForegroundColor DarkYellow
         try {

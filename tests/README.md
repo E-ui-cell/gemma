@@ -34,7 +34,7 @@ deliberately not green.
 | `Static` | PowerShell parsing, PS7-only syntax, UTF-8 BOM checks for non-ASCII source, duplicate top-level functions. |
 | `Tools` | File read/edit/write/grep behavior, executor routing, plan/ask permission behavior; OS-specific shell paths are explicitly skipped off Windows. |
 | `FixPass`, `TuiFix` | Existing focused regression suites. |
-| `Soak` | Optional 30-turn real chat-loop run with scripted input, tool calls, failure rollback, `/compact`, separated thought/answer deltas, payload-size and session-canary checks. The interactive editor and `gemma.ps1` entry point are not started. |
+| `Soak` | Optional 30-turn real chat-loop run with scripted input, `/copy`, `/paste`, `/cd`, tool calls, failure rollback, `/compact`, separated thought/answer deltas, payload-size and session-canary checks. The interactive editor and `gemma.ps1` entry point are not started. |
 
 The production URL seam in `providers/Endpoints.ps1` is inert unless
 `GEMMA_TEST_MODE=1`; it then requires an `http` loopback-only base URL. Tests run

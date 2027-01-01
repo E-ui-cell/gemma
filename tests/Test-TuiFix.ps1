@@ -349,6 +349,11 @@ Assert-True ($lineEditorSource.Contains('$pk.KeyChar -eq [char]9 -and $burst.Len
 $chatLoopSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/ChatLoop.ps1') -Raw
 Assert-True ($chatLoopSource.Contains('Start-GemCommandWarmup')) "chat loop kicks off the command warm-up"
 Assert-True ($chatLoopSource.Contains('Invoke-GemmaResumeCommand')) "chat loop handles the standard /resume command"
+Assert-True ($chatLoopSource.Contains("Invoke-GemmaCopyCommand -History `$Contents")) "/copy dispatches to the latest-reply clipboard handler"
+Assert-True ($chatLoopSource.Contains('Get-GemmaPasteUserParts')) "/paste adds clipboard text as a user prompt"
+Assert-True ($chatLoopSource.Contains('Invoke-GemmaDirectoryCommand -Argument $directoryArgument')) "/cd dispatches the working-directory handler"
+$gemmaEntrySource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'gemma.ps1') -Raw
+Assert-True ($gemmaEntrySource.Contains("'.copy','.paste','.cd'")) "slash commands are registered for completion"
 
 $antigravitySource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'providers/Antigravity.ps1') -Raw
 Assert-True ($antigravitySource.Contains('[int]$TimeoutSec = 300')) "Antigravity POST has a default timeout"

@@ -2,6 +2,34 @@
 # gemma.ps1 and the interactive editor are never started by this suite.
 . (Join-Path $PSScriptRoot 'lib/Harness.ps1')
 foreach ($module in Get-GemmaModulePaths) { . $module }
+$script:ClipboardMockText = "copied clipboard prompt`nsecond line"
+$script:ClipboardMockWritten = ''
+function Invoke-GemmaDirectCommand {
+    param([string]$Name, [string]$Argument)
+    if ($Name -eq 'clipboard-read') { return @{ format = 'unicode-text'; text = $script:ClipboardMockText } }
+    if ($Name -eq 'clipboard-write') { $script:ClipboardMockWritten = $Argument; return @{ written = $true } }
+    throw "Unexpected direct command: $Name"
+}
+$entrySource = [IO.File]::ReadAllText((Join-Path $script:GemmaRepo 'gemma.ps1'))
+Assert-True ($entrySource.Contains("'.copy','.paste','.cd'")) 'copy, paste, and cd are registered for slash completion'
+$script:LastAssistantReply = 'latest assistant answer'
+Invoke-GemmaCopyCommand
+Assert-True ($script:ClipboardMockWritten -eq 'latest assistant answer') '/copy copies the latest assistant reply'
+$script:LastAssistantReply = ''
+$copyHistory = New-Object System.Collections.ArrayList
+[void]$copyHistory.Add(@{ role = 'model'; parts = @(@{ text = 'private thought'; thought = $true }, @{ text = 'saved assistant answer' }) })
+Invoke-GemmaCopyCommand -History $copyHistory
+Assert-True ($script:ClipboardMockWritten -eq 'saved assistant answer') '/copy fallback excludes thought parts from saved history'
+$pasteParts = Get-GemmaPasteUserParts
+Assert-True (@($pasteParts).Count -eq 1 -and $pasteParts[0].text -eq $script:ClipboardMockText) '/paste uses clipboard text as the next prompt'
+$oldDirectory = (Get-Location).Path
+$targetDirectory = Join-Path $script:Sandbox 'cd-target'
+[void][IO.Directory]::CreateDirectory($targetDirectory)
+Invoke-GemmaDirectoryCommand -Argument $targetDirectory
+$changedDirectory = (Get-Location).Path
+Invoke-GemmaDirectoryCommand -Argument '-'
+Assert-True ($changedDirectory -eq [IO.Path]::GetFullPath($targetDirectory) -and (Get-Location).Path -eq $oldDirectory) '/cd changes directory and /cd - returns to the previous directory'
+
 $mock = Start-MockServer
 function J($o) { ConvertTo-Json -InputObject $o -Depth 20 -Compress }
 function Reply([string]$text) {
