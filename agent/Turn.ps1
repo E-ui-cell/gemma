@@ -320,6 +320,8 @@
 
 
 
+        $url = Resolve-GemmaRequestUrl -Url $url
+
         $requestStats = [hashtable]::Synchronized(@{
 
             HttpAttempts = 0

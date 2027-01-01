@@ -308,7 +308,7 @@ function script:Invoke-GemmaTtsWithKeyRotation {
         $index = ($start + $offset) % $keys.Count
         $key = $keys[$index]
         try {
-            $result = Invoke-RestMethod -Uri $Uri -Method Post -Headers @{ 'x-goog-api-key' = $key } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($Json)) -TimeoutSec 120 -ErrorAction Stop
+            $result = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl $Uri) -Method Post -Headers @{ 'x-goog-api-key' = $key } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($Json)) -TimeoutSec 120 -ErrorAction Stop
             $script:GemmaTtsApiKeyIndex = $index
             return $result
         }

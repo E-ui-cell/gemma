@@ -28,7 +28,7 @@ function Test-GemmaNvidiaFreeChatModel {
 function Get-GemmaNvidiaModels {
     $models = New-Object 'System.Collections.Generic.List[object]'
     try {
-        $response = Invoke-RestMethod -Uri 'https://integrate.api.nvidia.com/v1/models' -Method Get -TimeoutSec 30 -ErrorAction Stop
+        $response = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://integrate.api.nvidia.com/v1/models') -Method Get -TimeoutSec 30 -ErrorAction Stop
         foreach ($item in @($response.data)) {
             if ($null -eq $item) { continue }
             $id = [string]$item.id
@@ -94,7 +94,7 @@ function Get-GemmaModelsDevNvidia {
     # 2. No usable cache: fetch the catalog now (one time), keep only the NVIDIA
     #    slice, and save that small file.
     try {
-        $catalog = Invoke-RestMethod -Uri 'https://models.dev/api.json' -TimeoutSec 30 -ErrorAction Stop
+        $catalog = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://models.dev/api.json') -TimeoutSec 30 -ErrorAction Stop
         $nvidia = $null
         if ($null -ne $catalog) {
             $provider = $catalog.PSObject.Properties['nvidia']
@@ -392,7 +392,7 @@ function Get-NvidiaModels {
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
         $keyIndex = ($script:GemmaNvidiaApiKeyIndex + $offset) % $keys.Count
         try {
-            $catalogResponse = Invoke-RestMethod -Uri ($GEMMA_NVIDIA_BASE_URL + '/models') -Method Get -Headers @{
+            $catalogResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl ($GEMMA_NVIDIA_BASE_URL + '/models')) -Method Get -Headers @{
                 Authorization = ('Bearer ' + [string]$keys[$keyIndex])
             } -TimeoutSec 20 -ErrorAction Stop
             $script:GemmaNvidiaApiKeyIndex = $keyIndex
@@ -406,7 +406,7 @@ function Get-NvidiaModels {
     }
     if ($null -eq $catalogResponse) {
         try {
-            $catalogResponse = Invoke-RestMethod -Uri ($GEMMA_NVIDIA_BASE_URL + '/models') -Method Get -TimeoutSec 30 -ErrorAction Stop
+            $catalogResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl ($GEMMA_NVIDIA_BASE_URL + '/models')) -Method Get -TimeoutSec 30 -ErrorAction Stop
         } catch {
             $lastFailure = [string]$_.Exception.Message
             $catalogResponse = $null

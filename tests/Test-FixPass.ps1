@@ -126,7 +126,7 @@ $openAiContents = @(
         @{ functionResponse = @{ name = 'read_file'; response = @{ output = 'b' } } }
     ) }
 )
-$openAiMessages = @(ConvertTo-GemmaOpenAIMessages -SystemInstruction $null -Contents $openAiContents)
+$openAiMessages = ConvertTo-GemmaOpenAIMessages -SystemInstruction $null -Contents $openAiContents
 $generatedCallIds = @($openAiMessages[0].tool_calls | ForEach-Object { [string]$_.id })
 $generatedResponseIds = @($openAiMessages | Where-Object { $_.role -eq 'tool' } | ForEach-Object { [string]$_.tool_call_id })
 Assert-True ($generatedCallIds.Count -eq 2 -and $generatedCallIds[0] -ne $generatedCallIds[1]) "parallel OpenAI fallback tool-call IDs are unique"

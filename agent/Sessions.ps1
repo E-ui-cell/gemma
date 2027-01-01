@@ -190,7 +190,7 @@ function Write-GemmaSessionDataFile {
     try {
         $json = ConvertTo-Json -InputObject $SessionData -Depth 100
         [IO.File]::WriteAllText($tempPath, $json, (New-Object System.Text.UTF8Encoding($false)))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tempPath, $Path, $null) }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tempPath, $Path, [NullString]::Value) }
         else { [IO.File]::Move($tempPath, $Path) }
     } finally {
         if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }

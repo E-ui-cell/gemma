@@ -1,4 +1,4 @@
-if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
+﻿if ($null -eq $script:AntigravityModelsCache) { $script:AntigravityModelsCache = $null }
 
 function Get-AntigravityClientCredentials {
     # Public installed-app credentials from the Antigravity-compatible client reference.
@@ -75,7 +75,7 @@ function Invoke-AntigravityTokenRequest {
     }
     $body = [string]::Join('&', $pairs)
     try {
-        return Invoke-RestMethod -Uri 'https://oauth2.googleapis.com/token' -Method Post -ContentType 'application/x-www-form-urlencoded' -Body $body -ErrorAction Stop
+        return Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://oauth2.googleapis.com/token') -Method Post -ContentType 'application/x-www-form-urlencoded' -Body $body -ErrorAction Stop
     } catch {
         throw "Google OAuth token request failed: $($_.Exception.Message)"
     }
@@ -189,6 +189,7 @@ function Invoke-AntigravityPost {
         [int]$TimeoutSec = 300
     )
     $url = 'https://daily-cloudcode-pa.googleapis.com/v1internal:' + $Method
+    $url = Resolve-GemmaRequestUrl -Url $url
     $headers = Get-AntigravityHeaders -AccessToken $AccessToken
     return Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body ($Body | ConvertTo-Json -Depth 30) -TimeoutSec $TimeoutSec -ErrorAction Stop
 }

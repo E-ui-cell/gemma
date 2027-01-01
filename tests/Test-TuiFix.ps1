@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # Test-TuiFix.ps1 - regression suite for the TUI fix pass:
 #   payload-guard notices, bracketed paste, completion latency, model cache.
 # Runs on Windows PowerShell 5.1 (primary) and PowerShell 7+ (CI/Linux).
@@ -367,7 +367,7 @@ Assert-True ($conversationSource.Contains('$ContentsObject = ConvertTo-GemmaBoun
 Assert-True ($conversationSource.Contains('Offload-GemmaCompletedTextAttachments')) "large text attachments are offloaded after their reply"
 Assert-True ($conversationSource.Contains("Build-GemmaOpenAIResponsesPayload -SystemInstruction `$null -Contents `$contents -NoTools")) "manual compaction uses the Responses API for GPT-6 Luna"
 $sessionSource = Get-Content -LiteralPath (Join-Path $GemmaRoot 'agent/Sessions.ps1') -Raw
-Assert-True ($sessionSource.Contains('[IO.File]::Replace($tempPath, $Path, $null)')) "session snapshots replace atomically"
+Assert-True ($sessionSource.Contains('[IO.File]::Replace($tempPath, $Path, [NullString]::Value)')) "session snapshots replace atomically on repeat saves"
 
 # ---------------------------------------------------------------------------
 # T11 - completion layout math stays sane.

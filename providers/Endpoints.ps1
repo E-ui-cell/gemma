@@ -8,6 +8,32 @@ if ($null -eq $script:GemmaEndpoints) { $script:GemmaEndpoints = @{} }
 if ($null -eq $script:GemmaDeadHosts) { $script:GemmaDeadHosts = @{} }
 $script:GemmaEndpointDeadMinutes = 10
 
+# Offline test seam. It is active only in an explicitly marked test process and
+# can target loopback HTTP only, so API credentials cannot be redirected remotely.
+function Resolve-GemmaRequestUrl {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    $base = [string]$env:GEMMA_TEST_BASE_URL
+    $testMode = ([string]$env:GEMMA_TEST_MODE -eq '1')
+    if (-not $testMode) {
+        if (-not [string]::IsNullOrWhiteSpace($base)) {
+            throw 'GEMMA_TEST_BASE_URL requires GEMMA_TEST_MODE=1; refusing to redirect API traffic.'
+        }
+        return $Url
+    }
+    if ([string]::IsNullOrWhiteSpace($base)) {
+        throw 'GEMMA_TEST_MODE=1 requires a loopback GEMMA_TEST_BASE_URL.'
+    }
+    $parsed = $null
+    if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$parsed) -or $parsed.Scheme -ne 'http' -or -not $parsed.IsLoopback) {
+        throw 'GEMMA_TEST_BASE_URL must be a loopback http URL; refusing to redirect API traffic.'
+    }
+    if ($parsed.UserInfo -or $parsed.Query -or $parsed.Fragment -or $parsed.AbsolutePath -ne '/') {
+        throw 'GEMMA_TEST_BASE_URL must not include credentials, a path, a query, or a fragment.'
+    }
+    $target = [Uri]$Url
+    return ($base.TrimEnd('/') + '/' + $target.Host + $target.PathAndQuery)
+}
+
 function Get-GemmaEndpointConfig {
     if ($null -ne $script:GemmaEndpointConfigCache) { return $script:GemmaEndpointConfigCache }
     $config = @{}

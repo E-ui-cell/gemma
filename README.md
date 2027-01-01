@@ -76,12 +76,19 @@ For a manual non-interactive CLI smoke test, pass a prompt explicitly:
 
 That command can make a real provider request; use stubbed providers in
 automated tests rather than relying on live credentials or network services.
-Run the current focused test scripts with Windows PowerShell 5.1 or PowerShell 7:
+Run the offline test kit with Windows PowerShell 5.1 or PowerShell 7. It uses
+synthetic credentials and loopback HTTP mocks; live provider credentials are
+never required:
 
 ```powershell
-.\tests\Test-FixPass.ps1
-.\tests\Test-TuiFix.ps1
+.\tests\Invoke-GemmaTests.ps1
 ```
 
-PowerShell syntax and behavior changes should be checked on Windows PowerShell
-5.1 as well as PowerShell 7 when possible.
+For a focused or longer run, use `-Suite Cli,Payloads` or `-Soak`. The runner
+preserves per-host artifacts under `tests/.artifacts/`; a known product finding
+or platform skip is reported as non-passing. See [`tests/README.md`](tests/README.md)
+for suite coverage, safety boundaries, and unsupported checks.
+
+## Tests for AI agents
+
+See [AGENTS.md](AGENTS.md). One command: `tests/Invoke-GemmaTests.ps1`.

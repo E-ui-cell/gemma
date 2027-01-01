@@ -173,7 +173,7 @@ function Invoke-GemmaProxyChat {
                 & $applyProxyParams $payload 'openai'
                 $keys = @(Get-GemmaOpenAIApiKeys)
                 if ($keys.Count -eq 0) { throw 'OpenAI API key is not configured.' }
-                $rawResponse = Invoke-RestMethod -Uri 'https://api.openai.com/v1/chat/completions' -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
+                $rawResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://api.openai.com/v1/chat/completions') -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
                 if ($null -ne $rawResponse.usage) { $proxyUsage = @{ prompt_tokens = [int]$rawResponse.usage.prompt_tokens; completion_tokens = [int]$rawResponse.usage.completion_tokens } }
                 $contentText = [string]$rawResponse.choices[0].message.content
                 $reasoningText = [string]$rawResponse.choices[0].message.reasoning_content
@@ -187,7 +187,7 @@ function Invoke-GemmaProxyChat {
                 & $applyProxyParams $payload 'openai'
                 $keys = @(Get-GroqApiKeys)
                 if ($keys.Count -eq 0) { throw 'Groq API key is not configured.' }
-                $rawResponse = Invoke-RestMethod -Uri 'https://api.groq.com/openai/v1/chat/completions' -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
+                $rawResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://api.groq.com/openai/v1/chat/completions') -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
                 if ($null -ne $rawResponse.usage) { $proxyUsage = @{ prompt_tokens = [int]$rawResponse.usage.prompt_tokens; completion_tokens = [int]$rawResponse.usage.completion_tokens } }
                 $contentText = [string]$rawResponse.choices[0].message.content
                 $reasoningText = [string]$rawResponse.choices[0].message.reasoning_content + [string]$rawResponse.choices[0].message.reasoning
@@ -201,7 +201,7 @@ function Invoke-GemmaProxyChat {
                 & $applyProxyParams $payload 'openai'
                 $keys = @(Get-NvidiaApiKeys)
                 if ($keys.Count -eq 0) { throw 'NVIDIA API key is not configured.' }
-                $rawResponse = Invoke-RestMethod -Uri (([string]$GEMMA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions') -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
+                $rawResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl (([string]$GEMMA_NVIDIA_BASE_URL).TrimEnd('/') + '/chat/completions')) -Method Post -Headers @{ Authorization = ('Bearer ' + [string]$keys[0]) } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
                 if ($null -ne $rawResponse.usage) { $proxyUsage = @{ prompt_tokens = [int]$rawResponse.usage.prompt_tokens; completion_tokens = [int]$rawResponse.usage.completion_tokens } }
                 $contentText = [string]$rawResponse.choices[0].message.content
                 $reasoningText = [string]$rawResponse.choices[0].message.reasoning_content
@@ -216,7 +216,7 @@ function Invoke-GemmaProxyChat {
                 $keys = @(Get-GeminiApiKeys)
                 if ($keys.Count -eq 0) { throw 'Gemini API key is not configured.' }
                 $uri = 'https://generativelanguage.googleapis.com/v1beta/models/' + [string]$script:MODEL + ':generateContent'
-                $rawResponse = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ 'x-goog-api-key' = [string]$keys[0] } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
+                $rawResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl $uri) -Method Post -Headers @{ 'x-goog-api-key' = [string]$keys[0] } -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 30) -TimeoutSec 120 -ErrorAction Stop
                 $candidate = @($rawResponse.candidates)[0]
                 if ($null -ne $rawResponse.usageMetadata) {
                     $proxyUsage = @{ prompt_tokens = [int]$rawResponse.usageMetadata.promptTokenCount; completion_tokens = ([int]$rawResponse.usageMetadata.candidatesTokenCount + [int]$rawResponse.usageMetadata.thoughtsTokenCount) }
@@ -482,7 +482,7 @@ function Start-GemmaProxyServer {
                     foreach ($embedInput in $embedInputs) {
                         $embedPayloadJson = @{ content = @{ parts = @(@{ text = [string]$embedInput }) } } | ConvertTo-Json -Depth 6
                         $embedUri = 'https://generativelanguage.googleapis.com/v1beta/models/' + $embedModelName + ':embedContent'
-                        $embedResponse = Invoke-RestMethod -Uri $embedUri -Method Post -Headers @{ 'x-goog-api-key' = [string]$geminiEmbedKeys[0] } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($embedPayloadJson)) -TimeoutSec 30 -ErrorAction Stop
+                        $embedResponse = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl $embedUri) -Method Post -Headers @{ 'x-goog-api-key' = [string]$geminiEmbedKeys[0] } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($embedPayloadJson)) -TimeoutSec 30 -ErrorAction Stop
                         $embedData += @{ object = 'embedding'; index = $embedIndex; embedding = @($embedResponse.embedding.values) }
                         $embedIndex++
                     }

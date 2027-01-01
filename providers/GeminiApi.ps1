@@ -19,7 +19,7 @@ function Get-GeminiModels {
         for ($keyOffset = 0; $keyOffset -lt $keys.Count; $keyOffset++) {
             $candidateIndex = ($keyIndex + $keyOffset) % $keys.Count
             try {
-                $page = Invoke-RestMethod -Uri $uri -Method Get -Headers @{ 'x-goog-api-key' = $keys[$candidateIndex] } -TimeoutSec 30 -ErrorAction Stop
+                $page = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl $uri) -Method Get -Headers @{ 'x-goog-api-key' = $keys[$candidateIndex] } -TimeoutSec 30 -ErrorAction Stop
                 $keyIndex = $candidateIndex
                 $script:GemmaGeminiApiKeyIndex = ($keyIndex + 1) % $keys.Count
                 break

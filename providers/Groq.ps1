@@ -27,7 +27,7 @@ function Get-GroqModels {
     for ($offset = 0; $offset -lt $keys.Count; $offset++) {
         $keyIndex = ($script:GemmaGroqApiKeyIndex + $offset) % $keys.Count
         try {
-            $response = Invoke-RestMethod -Uri 'https://api.groq.com/openai/v1/models' -Method Get -Headers @{
+            $response = Invoke-RestMethod -Uri (Resolve-GemmaRequestUrl 'https://api.groq.com/openai/v1/models') -Method Get -Headers @{
                 Authorization = ('Bearer ' + [string]$keys[$keyIndex])
             } -TimeoutSec 20 -ErrorAction Stop
 
