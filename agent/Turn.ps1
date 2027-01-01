@@ -3104,7 +3104,16 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
 
                 catch {}
 
-
+                if ($requestApiKeys.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
+                    $nextKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
+                    if ($usingOpenAI) {
+                        Set-GemmaRoundRobinIndex -Provider 'openai' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    } elseif ($usingNvidia) {
+                        Set-GemmaRoundRobinIndex -Provider 'nvidia' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    } elseif ($requestProviderName -eq 'gemini') {
+                        Set-GemmaRoundRobinIndex -Provider 'gemini' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    }
+                }
 
                 Rollback-MiraTurn -History $Contents -StartCount $turnStartCount
 
@@ -3205,9 +3214,13 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                 # single-key failure such as a transient 5xx.
                 if ($requestApiKeys.Count -gt 1 -and $requestStats.LastKeyIndex -ge 0) {
                     $nextKeyIndex = ($requestStats.LastKeyIndex + 1) % $requestApiKeys.Count
-                    if ($usingOpenAI) { $script:MiraOpenAIApiKeyIndex = $nextKeyIndex }
-                    elseif ($usingNvidia) { $script:MiraNvidiaApiKeyIndex = $nextKeyIndex }
-                    elseif ($requestProviderName -eq 'gemini') { $script:MiraGeminiApiKeyIndex = $nextKeyIndex }
+                    if ($usingOpenAI) {
+                        Set-GemmaRoundRobinIndex -Provider 'openai' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    } elseif ($usingNvidia) {
+                        Set-GemmaRoundRobinIndex -Provider 'nvidia' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    } elseif ($requestProviderName -eq 'gemini') {
+                        Set-GemmaRoundRobinIndex -Provider 'gemini' -NextIndex $nextKeyIndex -KeyCount $requestApiKeys.Count
+                    }
                 }
 
                 Add-GemmaUsageRecord -Provider $requestProviderName -Model ([string]$script:MODEL) -Succeeded $false -HttpAttempts ([int]$requestStats.HttpAttempts) -KeyIndex ([int]$requestStats.LastKeyIndex) -KeyCount ([int]$requestStats.KeyCount) -KeySlotsTried @($requestStats.KeySlotsTried.ToArray()) -RateLimitHeaders $requestStats.RateLimitHeaders -RequestId ([string]$requestStats.RequestId) -HttpStatus ([int]$requestStats.HttpStatus) -ErrorCode ([string]$requestStats.ErrorCode) -ErrorMessage ([string]$requestStats.ErrorMessage)
@@ -3607,7 +3620,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
                 # Rotate to the next key on every turn, success or error.
-                $script:MiraOpenAIApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaRoundRobinIndex -Provider 'openai' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count) -KeyCount $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3630,7 +3643,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
                 # Rotate to the next key on every turn, success or error.
-                $script:MiraNvidiaApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaRoundRobinIndex -Provider 'nvidia' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count) -KeyCount $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 
@@ -3645,7 +3658,7 @@ if ($status -gt 0 -and -not [string]::IsNullOrWhiteSpace($errorBody) -and (Test-
                 if ($null -ne $response._gemmaKeyIndex) { $usedKeyIndex = [int]$response._gemmaKeyIndex }
 
                 # Rotate to the next key on every turn, success or error.
-                $script:MiraGeminiApiKeyIndex = ($usedKeyIndex + 1) % $requestApiKeys.Count
+                Set-GemmaRoundRobinIndex -Provider 'gemini' -NextIndex (($usedKeyIndex + 1) % $requestApiKeys.Count) -KeyCount $requestApiKeys.Count
 
                 $requestStats.LastKeyIndex = $usedKeyIndex
 

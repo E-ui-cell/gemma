@@ -37,12 +37,14 @@ function Get-GemmaRoundRobinState {
             gemini = if ($null -ne $data.providers -and $null -ne $data.providers.gemini) { @($data.providers.gemini | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) } else { @() }
             nvidia = if ($null -ne $data.providers -and $null -ne $data.providers.nvidia) { @($data.providers.nvidia | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) } else { @() }
             groq   = if ($null -ne $data.providers -and $null -ne $data.providers.groq) { @($data.providers.groq | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) } else { @() }
+            openai = if ($null -ne $data.providers -and $null -ne $data.providers.openai) { @($data.providers.openai | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) } else { @() }
         }
         
         $indices = @{
             gemini = if ($null -ne $data.indices -and $null -ne $data.indices.gemini) { [int]$data.indices.gemini } else { 0 }
             nvidia = if ($null -ne $data.indices -and $null -ne $data.indices.nvidia) { [int]$data.indices.nvidia } else { 0 }
             groq   = if ($null -ne $data.indices -and $null -ne $data.indices.groq) { [int]$data.indices.groq } else { 0 }
+            openai = if ($null -ne $data.indices -and $null -ne $data.indices.openai) { [int]$data.indices.openai } else { 0 }
         }
 
         return @{
@@ -52,8 +54,8 @@ function Get-GemmaRoundRobinState {
         }
     } catch {
         return @{
-            providers  = @{ gemini = @(); nvidia = @(); groq = @() }
-            indices    = @{ gemini = 0; nvidia = 0; groq = 0 }
+            providers  = @{ gemini = @(); nvidia = @(); groq = @(); openai = @() }
+            indices    = @{ gemini = 0; nvidia = 0; groq = 0; openai = 0 }
             blacklists = @{ gemini = @{}; nvidia = @{}; groq = @{} }
         }
     }
@@ -62,6 +64,7 @@ function Get-GemmaRoundRobinState {
 function Save-GemmaRoundRobinState {
     param([hashtable]$State)
     $path = Get-GemmaRoundRobinPath
+    $temporaryPath = "$path.tmp"
     try {
         $dir = Split-Path -Parent $path
         if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
@@ -70,13 +73,18 @@ function Save-GemmaRoundRobinState {
             indices   = $State.indices
         }
         $json = $payload | ConvertTo-Json -Depth 10
-        $tmp = "$path.tmp"
-        [System.IO.File]::WriteAllText($tmp, $json, [System.Text.Encoding]::UTF8)
-        if (Test-Path -LiteralPath $path) {
-            [System.IO.File]::Delete($path)
+        [System.IO.File]::WriteAllText($temporaryPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            [System.IO.File]::Replace($temporaryPath, $path, $null)
+        } else {
+            [System.IO.File]::Move($temporaryPath, $path)
         }
-        [System.IO.File]::Move($tmp, $path)
-    } catch {}
+    } catch {
+        Write-Warning ("Could not save API key round-robin state: {0}" -f $_.Exception.Message)
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Get-GemmaActiveApiKeys {
@@ -90,12 +98,55 @@ function Get-GemmaActiveApiKeys {
 
     # Precedence Rule: if round-robin.json has keys for this provider, ONLY those keys are used.
     if ($keys.Count -gt 0) {
+        Set-GemmaProviderKeyIndexFromState -Provider $Provider -State $state -KeyCount $keys.Count
         return $keys
     }
 
     # Fallback to standard environment keys if json has none configured
     $validEnv = @($FallbackEnvKeys | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($validEnv.Count -gt 0) {
+        Set-GemmaProviderKeyIndexFromState -Provider $Provider -State $state -KeyCount $validEnv.Count
+    }
     return $validEnv
+}
+
+function Set-GemmaProviderKeyIndexFromState {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('gemini','nvidia','groq','openai')][string]$Provider,
+        [Parameter(Mandatory = $true)][hashtable]$State,
+        [Parameter(Mandatory = $true)][int]$KeyCount
+    )
+    if ($KeyCount -le 0) { return }
+    $index = 0
+    if ($null -ne $State.indices -and $State.indices.ContainsKey($Provider)) {
+        $index = [int]$State.indices[$Provider]
+    }
+    $index = (($index % $KeyCount) + $KeyCount) % $KeyCount
+    switch ($Provider) {
+        'openai' { $script:MiraOpenAIApiKeyIndex = $index }
+        'nvidia' { $script:MiraNvidiaApiKeyIndex = $index }
+        'gemini' { $script:MiraGeminiApiKeyIndex = $index }
+        'groq' { $script:MiraGroqApiKeyIndex = $index }
+    }
+}
+
+function Set-GemmaRoundRobinIndex {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('gemini','nvidia','groq','openai')][string]$Provider,
+        [Parameter(Mandatory = $true)][int]$NextIndex,
+        [Parameter(Mandatory = $true)][int]$KeyCount
+    )
+    if ($KeyCount -le 0) { return }
+    $index = (($NextIndex % $KeyCount) + $KeyCount) % $KeyCount
+    $state = Get-GemmaRoundRobinState
+    $state.indices[$Provider] = $index
+    switch ($Provider) {
+        'openai' { $script:MiraOpenAIApiKeyIndex = $index }
+        'nvidia' { $script:MiraNvidiaApiKeyIndex = $index }
+        'gemini' { $script:MiraGeminiApiKeyIndex = $index }
+        'groq' { $script:MiraGroqApiKeyIndex = $index }
+    }
+    Save-GemmaRoundRobinState -State $state
 }
 
 function Invoke-GemmaRotateKey {
